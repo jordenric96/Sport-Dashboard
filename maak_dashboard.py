@@ -1,812 +1,1446 @@
-import pandas as pd
+import calendar
+import html as html_lib
+import re
+import warnings
+from datetime import datetime, timedelta
 import numpy as np
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from datetime import datetime, timedelta
-import warnings
-import re
+
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL_TZ = ZoneInfo("Europe/Brussels")
+except Exception:
+    LOCAL_TZ = None
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
 # --- CONFIGURATIE ---
-PLOT_CONFIG = {'displayModeBar': False, 'staticPlot': False, 'scrollZoom': False, 'responsive': True}
+PLOT_CONFIG = {
+    'displayModeBar': False,
+    'staticPlot': False,
+    'scrollZoom': False,
+    'responsive': True,
+}
 
-HR_ZONES = {'Z1 Herstel': 135, 'Z2 Duur': 152, 'Z3 Tempo': 168, 'Z4 Drempel': 180, 'Z5 Max': 220}
-BICKY_KCAL = 550 # Aantal kcal in een Bicky Cheese
+HR_ZONES = {
+    'Z1 Herstel': 135,
+    'Z2 Duur': 152,
+    'Z3 Tempo': 168,
+    'Z4 Drempel': 180,
+    'Z5 Max': 220,
+}
 
-# TDT ROCKETS DARK MODE THEMA
+BICKY_KCAL = 550          # ~kcal in een Bicky Cheese
+EVEREST_M = 8849          # hoogtemeters van zeeniveau tot top
+SHOE_WEAR_KM = 700        # richtwaarde vervanging loopschoenen (km)
+
+# Optionele jaardoelen in km (zet op None om uit te schakelen)
+YEAR_GOALS_KM = {
+    2026: 4500,
+    2027: 5000,
+}
+
+# Doelen & evenementen per jaar (voorkomt dat 2026-datums stilzwijgend naar 2027 worden gekopieerd)
+GOALS_BY_YEAR = {
+    2026: [
+        {"date": "03-28", "type": "Fietsen", "name": "Pajotse Parel"},
+        {"date": "05-01", "type": "Fietsen", "name": "Duvel on tour"},
+        {"date": "06-06", "type": "Fietsen", "name": "Rit Gooik + BBQ"},
+        {"date": "07-11", "type": "Fietsen", "name": "Vlaamse Ardennen"},
+        {"date": "08-08", "type": "Fietsen", "name": "Roubaix"},
+    ],
+    2027: [
+        # Voeg hier je evenementen voor 2027 toe, bv.:
+        # {"date": "03-27", "type": "Fietsen", "name": "Pajotse Parel"},
+    ],
+}
+
+# --- KLEURPALET: TROPISCHE ZONSONDERGANG (DONKER) ---
 COLORS = {
-    'primary': '#00e5ff',      
-    'gold': '#facc15',         
-    'bg': '#0b0914',           
-    'card': '#1e1b4b',         
-    'text': '#f8fafc',         
-    'text_light': '#94a3b8',   
-    
-    'zwift': '#ff007f',        
-    'bike_out': '#00e5ff',     
-    'run': '#facc15',          
-    
-    'swim': '#3b82f6', 'padel': '#10b981', 'walk': '#a855f7', 
-    'strength': '#ec4899', 'default': '#94a3b8', 'ref_gray': '#334155',
-    'z1': '#a3e635', 'z2': '#facc15', 'z3': '#fb923c', 'z4': '#f87171', 'z5': '#ef4444'
+    'primary': '#2de2e6',
+    'pink': '#ff4d8d',
+    'amber': '#ffb347',
+    'coral': '#ff6b6b',
+    'violet': '#b07cff',
+    'mint': '#2ce69b',
+    'blue': '#38bdf8',
+    'bg': '#0e0819',
+    'text': '#f7f3ff',
+    'text_light': '#a9a0c7',
+    'ref_gray': '#4a3f66',
+    'bike_out': '#2de2e6',
+    'zwift': '#ff4d8d',
+    'run': '#ffb347',
+    'swim': '#38bdf8',
+    'padel': '#2ce69b',
+    'walk': '#b07cff',
+    'strength': '#ff6b6b',
+    'default': '#a9a0c7',
+    'z1': '#2ce69b',
+    'z2': '#ffd166',
+    'z3': '#ff9f43',
+    'z4': '#ff6b6b',
+    'z5': '#ff4d8d',
 }
 
 CAT_COLORS = {
-    'Fiets': COLORS['bike_out'], 'Zwift': COLORS['zwift'], 'Hardlopen': COLORS['run'],
-    'Wandelen': COLORS['walk'], 'Padel': COLORS['padel'], 'Zwemmen': COLORS['swim'],
-    'Krachttraining': COLORS['strength'], 'Overig': COLORS['default']
+    'Fiets': COLORS['bike_out'],
+    'Zwift': COLORS['zwift'],
+    'Hardlopen': COLORS['run'],
+    'Wandelen': COLORS['walk'],
+    'Padel': COLORS['padel'],
+    'Zwemmen': COLORS['swim'],
+    'Krachttraining': COLORS['strength'],
+    'Overig': COLORS['default'],
 }
 
-YEAR_COLORS = ['#ff007f', '#00e5ff', '#facc15', '#a855f7', '#10b981']
+YEAR_COLORS = ['#ff4d8d', '#2de2e6', '#ffb347', '#b07cff', '#2ce69b']
+DISTANCE_CATEGORIES = ['Fiets', 'Zwift', 'Hardlopen', 'Wandelen']
+NL_MONTHS = ['Jan', 'Feb', 'Mrt', 'Apr', 'Mei', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dec']
+PLOTLY_FONT = dict(color=COLORS['text_light'], family='Poppins, sans-serif')
+PLOTLY_GRID = 'rgba(255, 180, 220, 0.08)'
 
-# --- DATUM FIX ---
+_PLOTLY_LOADED = False
+
+
+def chart_to_html(fig):
+    global _PLOTLY_LOADED
+    include = 'cdn' if not _PLOTLY_LOADED else False
+    _PLOTLY_LOADED = True
+    return fig.to_html(full_html=False, include_plotlyjs=include, config=PLOT_CONFIG)
+
+
+def get_now():
+    return datetime.now(LOCAL_TZ).replace(tzinfo=None) if LOCAL_TZ else datetime.now()
+
+
+# --- BELGISCHE NOTATIE & HELPERS ---
+def fmt_int(val):
+    return f"{int(round(val)):,}".replace(",", ".")
+
+
+def fmt_dec(val, decimals=1):
+    s = f"{float(val):,.{decimals}f}"
+    return s.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def esc(text):
+    return html_lib.escape(str(text)) if pd.notna(text) else ""
+
+
 def solve_dates(date_str):
-    if pd.isna(date_str) or str(date_str).strip() == "": return pd.NaT
-    d_map = {'jan':1,'feb':2,'mrt':3,'apr':4,'mei':5,'jun':6,'jul':7,'aug':8,'sep':9,'okt':10,'nov':11,'dec':12}
+    if pd.isna(date_str) or str(date_str).strip() == "":
+        return pd.NaT
+    raw = str(date_str).strip()
+    iso = pd.to_datetime(raw, errors='coerce')
+    if pd.notna(iso) and re.match(r'^\d{4}-\d{2}-\d{2}', raw):
+        return iso
+    d_map = {
+        'jan': 1, 'feb': 2, 'mrt': 3, 'apr': 4, 'mei': 5, 'jun': 6,
+        'jul': 7, 'aug': 8, 'sep': 9, 'okt': 10, 'nov': 11, 'dec': 12,
+    }
     try:
-        clean = re.sub(r'[^a-zA-Z0-9\s:]', '', str(date_str).lower())
+        clean = re.sub(r'[^a-zA-Z0-9\s:]', '', raw.lower())
         parts = clean.split()
         day, month_str, year = int(parts[0]), parts[1][:3], int(parts[2])
-        return pd.Timestamp(year=year, month=d_map.get(month_str, 1), day=day, hour=12) 
-    except: return pd.to_datetime(date_str, errors='coerce')
+        hour, minute = 12, 0
+        if len(parts) >= 4 and ':' in parts[3]:
+            hm = parts[3].split(':')
+            hour, minute = int(hm[0]), int(hm[1])
+        return pd.Timestamp(year=year, month=d_map.get(month_str, 1), day=day, hour=hour, minute=minute)
+    except Exception:
+        return iso
 
-# --- CATEGORIE LOGICA ---
+
 def determine_category(row):
-    t = str(row['Activiteitstype']).lower().strip(); n = str(row['Naam']).lower().strip()
-    if any(x in t for x in ['kracht', 'power', 'gym', 'fitness', 'weight']) or any(x in n for x in ['kracht', 'power', 'gym', 'fitness']): return 'Krachttraining'
-    if 'virtu' in t or 'zwift' in n: return 'Zwift'
-    if any(x in t for x in ['fiets', 'ride', 'gravel', 'mtb', 'cycle', 'wieler', 'velomobiel', 'e-bike']): return 'Fiets'
-    if any(x in t for x in ['hardloop', 'run', 'jog', 'lopen', 'loop']): return 'Hardlopen'
-    if 'zwem' in t: return 'Zwemmen'
-    if any(x in t for x in ['wandel', 'hike', 'walk']): return 'Wandelen'
-    if any(x in t for x in ['padel', 'tennis', 'squash']): return 'Padel'
-    if any(x in t for x in ['train', 'work', 'fit']): return 'Padel' 
+    t = str(row.get('Activiteitstype', '')).lower().strip()
+    n = str(row.get('Naam', '')).lower().strip()
+    if 'virtu' in t or 'zwift' in n or 'mywhoosh' in n or 'my woosh' in n:
+        return 'Zwift'
+    if any(x in t for x in ['kracht', 'weight', 'gym', 'fitness']) or any(x in n for x in ['kracht', 'gym', 'fitness']):
+        return 'Krachttraining'
+    if any(x in t for x in ['fiets', 'ride', 'gravel', 'mtb', 'cycle', 'wieler', 'velomobiel', 'e-bike', 'ebike']):
+        return 'Fiets'
+    if any(x in t for x in ['hardloop', 'run', 'jog', 'lopen', 'loop']):
+        return 'Hardlopen'
+    if 'zwem' in t or 'swim' in t:
+        return 'Zwemmen'
+    if any(x in t for x in ['wandel', 'hike', 'walk']):
+        return 'Wandelen'
+    if any(x in t for x in ['padel', 'tennis', 'squash']):
+        return 'Padel'
+    if t in ['training', 'workout']:
+        return 'Padel'
     return 'Overig'
+
 
 def get_sport_style(cat):
     styles = {
-        'Fiets':('🚴', COLORS['bike_out']), 'Zwift':('👾', COLORS['zwift']), 
-        'Hardlopen':('🏃', COLORS['run']), 'Wandelen':('🚶', COLORS['walk']), 
-        'Padel':('🎾', COLORS['padel']), 'Zwemmen':('🏊', COLORS['swim']),
-        'Krachttraining': ('🏋️', COLORS['strength'])
+        'Fiets': ('🚴', COLORS['bike_out']),
+        'Zwift': ('👾', COLORS['zwift']),
+        'Hardlopen': ('🏃', COLORS['run']),
+        'Wandelen': ('🚶', COLORS['walk']),
+        'Padel': ('🎾', COLORS['padel']),
+        'Zwemmen': ('🏊', COLORS['swim']),
+        'Krachttraining': ('🏋️', COLORS['strength']),
     }
     return styles.get(cat, ('🏅', COLORS['default']))
 
+
 def determine_zone(hr):
-    if pd.isna(hr) or hr == 0: return 'Onbekend'
-    if hr < HR_ZONES['Z1 Herstel']: return 'Z1 Herstel'
-    if hr < HR_ZONES['Z2 Duur']: return 'Z2 Duur'
-    if hr < HR_ZONES['Z3 Tempo']: return 'Z3 Tempo'
-    if hr < HR_ZONES['Z4 Drempel']: return 'Z4 Drempel'
+    if pd.isna(hr) or hr <= 0:
+        return 'Onbekend'
+    if hr < HR_ZONES['Z1 Herstel']:
+        return 'Z1 Herstel'
+    if hr < HR_ZONES['Z2 Duur']:
+        return 'Z2 Duur'
+    if hr < HR_ZONES['Z3 Tempo']:
+        return 'Z3 Tempo'
+    if hr < HR_ZONES['Z4 Drempel']:
+        return 'Z4 Drempel'
     return 'Z5 Max'
 
-# --- HELPERS ---
+
+def weighted_mean_hr(df_sub):
+    valid = df_sub[(df_sub['Hartslag'].notna()) & (df_sub['Hartslag'] > 0) & (df_sub['Beweegtijd_sec'] > 0)]
+    if valid.empty:
+        return np.nan
+    return float(np.average(valid['Hartslag'], weights=valid['Beweegtijd_sec']))
+
+
 def format_time(seconds):
-    if pd.isna(seconds) or seconds <= 0: return '-'
-    h, r = divmod(int(seconds), 3600); m, _ = divmod(r, 60)
+    if pd.isna(seconds) or seconds <= 0:
+        return '-'
+    h, r = divmod(int(seconds), 3600)
+    m, _ = divmod(r, 60)
     return f'{h}u {m:02d}m'
 
-def format_diff_html(cur, prev, unit=""):
-    if pd.isna(prev) and cur == 0: return '<span style="color:#64748b">-</span>'
-    diff = cur - (prev if pd.notna(prev) else 0)
-    color = '#10b981' if diff >= 0 else '#ef4444'
-    arrow = "▲" if diff >= 0 else "▼"
-    return f'<span style="color:{color}; font-weight:700; font-size:0.85em; font-family: monospace;">{arrow} {abs(diff):.1f} {unit}</span>'
 
-# --- UI GENERATORS ---
-def create_ytd_chart(df, current_year):
+def format_diff_html(cur, prev, unit="", decimals=1):
+    if pd.isna(prev) and cur == 0:
+        return '<span class="diff diff-flat">-</span>'
+    diff = cur - (prev if pd.notna(prev) else 0)
+    if abs(diff) < (0.05 if decimals > 0 else 0.5):
+        return f'<span class="diff diff-flat">= 0{(" " + unit) if unit else ""}</span>'
+    cls = 'diff-up' if diff > 0 else 'diff-down'
+    arrow = "▲" if diff > 0 else "▼"
+    val_str = fmt_int(abs(diff)) if decimals == 0 else fmt_dec(abs(diff), decimals)
+    suffix = f" {unit}" if unit else ""
+    return f'<span class="diff {cls}">{arrow} {val_str}{suffix}</span>'
+
+
+def base_layout(title, height=310, margin=None):
+    return dict(
+        title=dict(text=title, font=dict(color=COLORS['text'], size=14, family='Barlow Condensed, Poppins, sans-serif')),
+        template='plotly_dark',
+        margin=margin or dict(t=52, b=52, l=10, r=10),
+        height=height,
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        font=PLOTLY_FONT,
+    )
+
+
+# --- GRAFIEKEN ---
+def create_ytd_chart(df, focus_year, now):
     fig = go.Figure()
     years_to_plot = sorted(df['Jaar'].unique(), reverse=True)[:5]
-    
+
     for i, y in enumerate(years_to_plot):
         df_y = df[df['Jaar'] == y].groupby('Day')['Afstand_km'].sum().reset_index()
-        if df_y.empty: continue
-        
-        all_days = pd.DataFrame({'Day': range(1, 367)})
+        if df_y.empty:
+            continue
+        max_days = 366 if calendar.isleap(int(y)) else 365
+        all_days = pd.DataFrame({'Day': range(1, max_days + 1)})
         df_y = pd.merge(all_days, df_y, on='Day', how='left').fillna(0)
         df_y['Cum_Afstand'] = df_y['Afstand_km'].cumsum()
-        
-        if y == datetime.now().year:
-            current_day = datetime.now().timetuple().tm_yday
-            df_y.loc[df_y['Day'] > current_day, 'Cum_Afstand'] = np.nan
-            
-        color = YEAR_COLORS[i % len(YEAR_COLORS)]
-        width = 4 if y == current_year else 2
-        
-        fig.add_trace(go.Scatter(
-            x=df_y['Day'], y=df_y['Cum_Afstand'], 
-            mode='lines', name=str(y), 
-            line=dict(color=color, width=width),
-            hovertemplate=f"<b>{y}</b><br>Dag %{{x}}<br>%{{y:.0f}} km<extra></extra>"
-        ))
-        
-    fig.update_layout(
-        title='📈 Aantal km\'s (Cumulatief)', 
-        template='plotly_dark', 
-        margin=dict(t=50, b=40, l=0, r=0), 
-        height=380, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
-        xaxis=dict(title="", showgrid=False, fixedrange=True), 
-        yaxis=dict(title="", showgrid=True, gridcolor='rgba(255,255,255,0.05)', fixedrange=True, side="right", ticklabelposition="inside", tickfont=dict(color=COLORS['text_light'])), 
-        legend=dict(orientation="h", y=-0.1, x=0.5, xanchor="center"), 
-        font=dict(color='#94a3b8')
-    )
-    return f'<div class="chart-box full-width">{fig.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
 
-def calculate_streaks(df):
-    valid = df.dropna(subset=['Datum']).sort_values('Datum')
-    if valid.empty: return {}
-    valid['WeekStart'] = valid['Datum'].dt.to_period('W-MON').dt.start_time
-    weeks = sorted(valid['WeekStart'].unique()); days = sorted(valid['Datum'].dt.date.unique())
+        if y == now.year:
+            current_day = now.timetuple().tm_yday
+            df_y.loc[df_y['Day'] > current_day, 'Cum_Afstand'] = np.nan
+
+        color = YEAR_COLORS[i % len(YEAR_COLORS)]
+        width = 4 if y == focus_year else 2
+        fig.add_trace(go.Scatter(
+            x=df_y['Day'], y=df_y['Cum_Afstand'],
+            mode='lines', name=str(y),
+            line=dict(color=color, width=width),
+            opacity=1.0 if y == focus_year else 0.7,
+            hovertemplate=f"<b>{y}</b><br>Dag %{{x}}<br>%{{y:,.0f}} km<extra></extra>",
+        ))
+
+    goal_km = YEAR_GOALS_KM.get(int(focus_year))
+    if goal_km:
+        max_d = 366 if calendar.isleap(int(focus_year)) else 365
+        fig.add_trace(go.Scatter(
+            x=[1, max_d], y=[0, goal_km],
+            mode='lines', name=f"Doel {fmt_int(goal_km)} km",
+            line=dict(color='rgba(255, 179, 71, 0.55)', width=2, dash='dash'),
+            hovertemplate="Doeltempo<br>Dag %{x}: %{y:,.0f} km<extra></extra>",
+        ))
+
+    layout = base_layout("Cumulatieve Afstand (km)", height=360, margin=dict(t=52, b=52, l=6, r=6))
+    layout.update(
+        xaxis=dict(title="", showgrid=False, fixedrange=True),
+        yaxis=dict(title="", showgrid=True, gridcolor=PLOTLY_GRID, fixedrange=True, side="right", ticklabelposition="inside"),
+        legend=dict(orientation="h", y=-0.16, x=0.5, xanchor="center"),
+    )
+    fig.update_layout(**layout)
+    return f'<div class="chart-box full-width">{chart_to_html(fig)}</div>'
+
+
+def create_activity_calendar(df_yr, year):
+    start = pd.Timestamp(year=year, month=1, day=1)
+    end = pd.Timestamp(year=year, month=12, day=31)
+    all_dates = pd.date_range(start, end, freq='D')
+
+    daily = df_yr.groupby(df_yr['Datum'].dt.normalize())['Afstand_km'].sum()
+    daily_cnt = df_yr.groupby(df_yr['Datum'].dt.normalize()).size()
+
+    weeks, weekdays, vals, texts = [], [], [], []
+    for d in all_dates:
+        week_idx = int((d - start + timedelta(days=start.weekday())).days // 7)
+        wd = d.weekday()
+        cnt = int(daily_cnt.get(d, 0))
+        km = float(daily.get(d, 0.0))
+        weeks.append(week_idx)
+        weekdays.append(wd)
+        if cnt == 0:
+            vals.append(0)
+        elif km == 0:
+            vals.append(1)
+        elif km < 15:
+            vals.append(2)
+        elif km < 45:
+            vals.append(3)
+        else:
+            vals.append(4)
+        detail = f"{cnt} sessie(s)" + (f" • {fmt_dec(km, 1)} km" if km > 0 else "")
+        texts.append(f"<b>{d.strftime('%d-%m-%Y')}</b><br>{detail if cnt > 0 else 'Rustdag'}")
+
+    fig = go.Figure(data=go.Heatmap(
+        x=weeks, y=weekdays, z=vals,
+        text=texts, hoverinfo='text',
+        showscale=False, xgap=2, ygap=2,
+        zmin=0, zmax=4,
+        colorscale=[
+            [0.0, 'rgba(255,255,255,0.04)'],
+            [0.25, '#5b2b6e'],
+            [0.5, '#a855f7'],
+            [0.75, '#ff4d8d'],
+            [1.0, '#2de2e6'],
+        ],
+    ))
+    month_starts = [int((pd.Timestamp(year, m, 1) - start + timedelta(days=start.weekday())).days // 7) for m in range(1, 13)]
+    layout = base_layout(f"Actieve Dagen Kalender {year}", height=205, margin=dict(t=46, b=26, l=30, r=10))
+    layout.update(
+        xaxis=dict(tickmode='array', tickvals=month_starts, ticktext=NL_MONTHS, showgrid=False, fixedrange=True),
+        yaxis=dict(tickmode='array', tickvals=[0, 2, 4, 6], ticktext=['Ma', 'Wo', 'Vr', 'Zo'], autorange='reversed', showgrid=False, fixedrange=True),
+    )
+    fig.update_layout(**layout)
+    return f'<div class="chart-box full-width">{chart_to_html(fig)}</div>'
+
+
+def create_monthly_charts(df_cur, df_prev, year):
+    def get_m(d, cats):
+        return d[d['Categorie'].isin(cats)].groupby(d['Datum'].dt.month)['Afstand_km'].sum().reindex(range(1, 13), fill_value=0)
+
+    pt = get_m(df_prev, ['Fiets', 'Zwift'])
+    cz = get_m(df_cur, ['Zwift'])
+    co = get_m(df_cur, ['Fiets'])
+
+    fb = go.Figure()
+    fb.add_trace(go.Bar(x=NL_MONTHS, y=pt, name=f"{year-1}", marker_color=COLORS['ref_gray'], offsetgroup=1,
+                        hovertemplate="%{x}: %{y:.1f} km<extra>" + str(year-1) + "</extra>"))
+    fb.add_trace(go.Bar(x=NL_MONTHS, y=cz, name=f"{year} Zwift", marker_color=COLORS['zwift'], offsetgroup=2,
+                        hovertemplate="%{x}: %{y:.1f} km<extra>Zwift</extra>"))
+    fb.add_trace(go.Bar(x=NL_MONTHS, y=co, name=f"{year} Buiten", marker_color=COLORS['bike_out'], base=cz, offsetgroup=2,
+                        hovertemplate="%{x}: %{y:.1f} km<extra>Buiten</extra>"))
+    lb = base_layout('Fietsen per Maand (km)', height=300, margin=dict(t=50, b=62, l=10, r=10))
+    lb.update(barmode='group', legend=dict(orientation="h", y=-0.28, x=0.5, xanchor="center"),
+              xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True, gridcolor=PLOTLY_GRID))
+    fb.update_layout(**lb)
+
+    pr = get_m(df_prev, ['Hardlopen'])
+    cr = get_m(df_cur, ['Hardlopen'])
+    fr = go.Figure()
+    fr.add_trace(go.Bar(x=NL_MONTHS, y=pr, name=f"{year-1}", marker_color=COLORS['ref_gray'],
+                        hovertemplate="%{x}: %{y:.1f} km<extra>" + str(year-1) + "</extra>"))
+    fr.add_trace(go.Bar(x=NL_MONTHS, y=cr, name=f"{year}", marker_color=COLORS['run'],
+                        hovertemplate="%{x}: %{y:.1f} km<extra>" + str(year) + "</extra>"))
+    lr = base_layout('Hardlopen per Maand (km)', height=300, margin=dict(t=50, b=62, l=10, r=10))
+    lr.update(barmode='group', legend=dict(orientation="h", y=-0.28, x=0.5, xanchor="center"),
+              xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True, gridcolor=PLOTLY_GRID))
+    fr.update_layout(**lr)
+
+    return (
+        f'<div class="chart-grid">'
+        f'<div class="chart-box">{chart_to_html(fb)}</div>'
+        f'<div class="chart-box">{chart_to_html(fr)}</div>'
+        f'</div>'
+    )
+
+
+def create_all_time_charts(df):
+    df_trend = df.groupby(['Jaar', 'Categorie']).agg(
+        Afstand=('Afstand_km', 'sum'),
+        Uren=('Beweegtijd_sec', lambda x: x.sum() / 3600),
+        Sessies=('Datum', 'count'),
+    ).reset_index().sort_values('Jaar')
+    if df_trend.empty:
+        return ""
+
+    df_dist = df_trend[df_trend['Categorie'].isin(DISTANCE_CATEGORIES)]
+    fig_dist = px.bar(df_dist, x='Jaar', y='Afstand', color='Categorie', color_discrete_map=CAT_COLORS, barmode='stack')
+    ld = base_layout('Evolutie: Kilometers', height=310, margin=dict(t=50, b=64, l=6, r=6))
+    ld.update(xaxis=dict(title="", tickmode='linear'), yaxis=dict(title="", gridcolor=PLOTLY_GRID),
+              legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center"))
+    fig_dist.update_layout(**ld)
+
+    fig_sess = px.bar(df_trend, x='Jaar', y='Sessies', color='Categorie', color_discrete_map=CAT_COLORS, barmode='stack')
+    ls = base_layout('Evolutie: Sessies', height=320, margin=dict(t=50, b=68, l=6, r=6))
+    ls.update(xaxis=dict(title="", tickmode='linear'), yaxis=dict(title="", gridcolor=PLOTLY_GRID),
+              legend=dict(orientation="h", y=-0.28, x=0.5, xanchor="center"))
+    fig_sess.update_layout(**ls)
+
+    fig_hrs = px.bar(df_trend, x='Jaar', y='Uren', color='Categorie', color_discrete_map=CAT_COLORS, barmode='stack')
+    lh = base_layout('Evolutie: Uren', height=320, margin=dict(t=50, b=68, l=6, r=6))
+    lh.update(xaxis=dict(title="", tickmode='linear'), yaxis=dict(title="", gridcolor=PLOTLY_GRID),
+              legend=dict(orientation="h", y=-0.28, x=0.5, xanchor="center"))
+    fig_hrs.update_layout(**lh)
+
+    return (
+        f'<div class="chart-box full-width">{chart_to_html(fig_dist)}</div>'
+        f'<div class="chart-grid">'
+        f'<div class="chart-box">{chart_to_html(fig_sess)}</div>'
+        f'<div class="chart-box">{chart_to_html(fig_hrs)}</div>'
+        f'</div>'
+    )
+
+
+def create_heatmap(df_yr):
+    df_hm = df_yr.copy()
+    df_hm['Uur'] = df_hm['Datum'].dt.hour
+    df_hm['Weekdag'] = df_hm['Datum'].dt.dayofweek
+    nl_days = ['Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za', 'Zo']
+    grouped = df_hm.groupby(['Weekdag', 'Uur']).size().reset_index(name='Aantal')
+    if grouped.empty:
+        return ""
+    min_h = min(6, int(grouped['Uur'].min()))
+    max_h = max(23, int(grouped['Uur'].max()))
+    pivot = grouped.pivot(index='Uur', columns='Weekdag', values='Aantal').reindex(
+        index=range(min_h, max_h + 1), columns=range(7), fill_value=0
+    ).fillna(0)
+    fig = go.Figure(data=go.Heatmap(
+        z=pivot.values,
+        x=nl_days,
+        y=[f"{h:02d}:00" for h in pivot.index],
+        colorscale=[
+            [0.0, 'rgba(255,255,255,0.03)'],
+            [0.4, '#a855f7'],
+            [0.75, '#ff4d8d'],
+            [1.0, '#2de2e6'],
+        ],
+        showscale=False,
+        hovertemplate="%{x} om %{y}<br>%{z:.0f} activiteit(en)<extra></extra>",
+    ))
+    layout = base_layout('Uur-Hittekaart', height=300, margin=dict(t=50, b=40, l=44, r=10))
+    layout.update(xaxis=dict(fixedrange=True), yaxis=dict(title='', fixedrange=True))
+    fig.update_layout(**layout)
+    return f'<div class="chart-box">{chart_to_html(fig)}</div>'
+
+
+def create_strength_freq_chart(df_yr):
+    df_s = df_yr[df_yr['Categorie'] == 'Krachttraining']
+    if df_s.empty:
+        return ""
+    counts = df_s.groupby(df_s['Datum'].dt.month).size().reindex(range(1, 13), fill_value=0)
+    fig = go.Figure()
+    fig.add_trace(go.Bar(
+        x=NL_MONTHS, y=counts, marker_color=COLORS['strength'],
+        text=counts, textposition='auto',
+        hovertemplate="%{x}: %{y} sessie(s)<extra></extra>",
+    ))
+    fig.add_shape(type="line", x0=-0.5, y0=8, x1=11.5, y1=8,
+                  line=dict(color="rgba(255,179,71,0.45)", width=1.5, dash="dot"))
+    layout = base_layout('Krachttraining per Maand', height=300, margin=dict(t=50, b=40, l=16, r=10))
+    layout.update(xaxis=dict(fixedrange=True), yaxis=dict(title='', fixedrange=True, gridcolor=PLOTLY_GRID))
+    fig.update_layout(**layout)
+    return f'<div class="chart-box">{chart_to_html(fig)}</div>'
+
+
+def create_scatter_plot(df_yr):
+    fig = go.Figure()
+    for cat, lbl in [('Fiets', 'Fiets'), ('Zwift', 'Zwift'), ('Hardlopen', 'Hardlopen')]:
+        sub = df_yr[(df_yr['Categorie'] == cat) & (df_yr['Afstand_km'] > 0) & (df_yr['Gem_Snelheid'] > 0)]
+        if sub.empty:
+            continue
+        fig.add_trace(go.Scatter(
+            x=sub['Afstand_km'], y=sub['Gem_Snelheid'], mode='markers', name=lbl,
+            marker=dict(color=CAT_COLORS[cat], size=8, opacity=0.9),
+            text=sub['Naam'],
+            hovertemplate="<b>%{text}</b><br>%{x:.1f} km • %{y:.1f} km/u<extra>" + lbl + "</extra>",
+        ))
+    layout = base_layout('Snelheid vs Afstand', height=300, margin=dict(t=50, b=62, l=10, r=10))
+    layout.update(
+        legend=dict(orientation="h", y=-0.3, x=0.5, xanchor="center"),
+        xaxis=dict(title='', gridcolor=PLOTLY_GRID),
+        yaxis=dict(title='', gridcolor=PLOTLY_GRID),
+    )
+    fig.update_layout(**layout)
+    return f'<div class="chart-box">{chart_to_html(fig)}</div>'
+
+
+def create_zone_pie(df_yr):
+    df_hr = df_yr[(df_yr['Hartslag'].notna()) & (df_yr['Hartslag'] > 0) & (df_yr['Beweegtijd_sec'] > 0)].copy()
+    if df_hr.empty:
+        return ""
+    df_hr['Zone'] = df_hr['Hartslag'].apply(determine_zone)
+    order = ['Z1 Herstel', 'Z2 Duur', 'Z3 Tempo', 'Z4 Drempel', 'Z5 Max']
+    color_map = {
+        'Z1 Herstel': COLORS['z1'], 'Z2 Duur': COLORS['z2'],
+        'Z3 Tempo': COLORS['z3'], 'Z4 Drempel': COLORS['z4'], 'Z5 Max': COLORS['z5'],
+    }
+    grouped = df_hr.groupby('Zone')['Beweegtijd_sec'].sum().div(3600).reindex(order).dropna()
+    grouped = grouped[grouped > 0]
+    fig = go.Figure(data=[go.Pie(
+        labels=grouped.index.tolist(),
+        values=grouped.values.tolist(),
+        hole=0.62,
+        marker=dict(colors=[color_map[z] for z in grouped.index], line=dict(color=COLORS['bg'], width=2)),
+        hovertemplate="<b>%{label}</b><br>%{value:.1f} uur (%{percent})<extra></extra>",
+        sort=False,
+    )])
+    layout = base_layout('Hartslagzones (uren, o.b.v. sessiegem.)', height=300, margin=dict(t=50, b=40, l=6, r=10))
+    fig.update_layout(**layout)
+    return f'<div class="chart-box">{chart_to_html(fig)}</div>'
+
+
+def create_season_radar(df_yr):
+    df_s = df_yr.copy()
+    if df_s.empty:
+        return ""
+
+    def get_season(month):
+        if month in [3, 4, 5]: return 'Lente'
+        if month in [6, 7, 8]: return 'Zomer'
+        if month in [9, 10, 11]: return 'Herfst'
+        return 'Winter'
+
+    df_s['Seizoen'] = df_s['Datum'].dt.month.apply(get_season)
+    seasons = ['Lente', 'Zomer', 'Herfst', 'Winter']
+    stats = df_s.groupby('Seizoen').agg(
+        Afstand_km=('Afstand_km', 'sum'),
+        Beweegtijd_sec=('Beweegtijd_sec', 'sum'),
+        Hoogte=('Hoogte', 'sum'),
+        Sessies=('Datum', 'count'),
+    ).reindex(seasons).fillna(0)
+
+    max_dist = stats['Afstand_km'].max() or 1
+    max_tijd = stats['Beweegtijd_sec'].max() or 1
+    max_hoogte = stats['Hoogte'].max() or 1
+    max_sessies = stats['Sessies'].max() or 1
+
+    fig = go.Figure()
+    s_colors = {'Lente': COLORS['mint'], 'Zomer': COLORS['amber'], 'Herfst': COLORS['coral'], 'Winter': COLORS['primary']}
+
+    for s in seasons:
+        if stats.loc[s, 'Sessies'] == 0:
+            continue
+        r_vals = [
+            (stats.loc[s, 'Afstand_km'] / max_dist) * 100,
+            (stats.loc[s, 'Beweegtijd_sec'] / max_tijd) * 100,
+            (stats.loc[s, 'Hoogte'] / max_hoogte) * 100,
+            (stats.loc[s, 'Sessies'] / max_sessies) * 100,
+        ]
+        r_vals.append(r_vals[0])
+        real_vals = [
+            f"{fmt_int(stats.loc[s, 'Afstand_km'])} km",
+            f"{fmt_dec(stats.loc[s, 'Beweegtijd_sec'] / 3600, 1)} u",
+            f"{fmt_int(stats.loc[s, 'Hoogte'])} m+",
+            f"{int(stats.loc[s, 'Sessies'])} sessies",
+        ]
+        real_vals.append(real_vals[0])
+        theta = ['Afstand', 'Tijd', 'Hoogtemeters', 'Sessies', 'Afstand']
+        fig.add_trace(go.Scatterpolar(
+            r=r_vals, theta=theta, mode='lines+markers', name=s,
+            line=dict(color=s_colors[s], width=3),
+            marker=dict(size=6, color=s_colors[s]),
+            opacity=0.9, hoverinfo='text', text=real_vals,
+        ))
+
+    layout = base_layout('Seizoensprofiel', height=320, margin=dict(t=52, b=62, l=30, r=30))
+    layout.update(
+        polar=dict(
+            radialaxis=dict(visible=False, range=[0, 100]),
+            bgcolor='rgba(0,0,0,0)',
+            angularaxis=dict(linecolor=PLOTLY_GRID, gridcolor=PLOTLY_GRID),
+        ),
+        legend=dict(orientation="h", y=-0.24, x=0.5, xanchor="center"),
+    )
+    fig.update_layout(**layout)
+    return f'<div class="chart-box full-width" style="margin-top:12px;">{chart_to_html(fig)}</div>'
+
+
+# --- STREAKS, DOELEN, REIS & BADGES ---
+def calculate_streaks(df, now):
+    valid = df.dropna(subset=['Datum']).sort_values('Datum').copy()
+    if valid.empty:
+        return {'cur_week': 0, 'max_week': 0, 'max_week_dates': '-', 'cur_day': 0, 'max_day': 0, 'max_day_dates': '-'}
+
+    valid['WeekStart'] = valid['Datum'].dt.to_period('W-SUN').dt.start_time
+    weeks = sorted(valid['WeekStart'].unique())
+    days = sorted(valid['Datum'].dt.date.unique())
+
     cur_wk, max_wk, max_wk_dates = 0, 0, "-"
     if weeks:
-        if (pd.Timestamp.now().to_period('W-MON').start_time - weeks[-1]).days <= 7:
+        this_week = pd.Timestamp(now.date()).to_period('W-SUN').start_time
+        if (this_week - weeks[-1]).days <= 7:
             cur_wk = 1
-            for i in range(len(weeks)-2, -1, -1):
-                if (weeks[i+1]-weeks[i]).days == 7: cur_wk+=1
-                else: break
-        temp, start = 1, weeks[0]; max_wk, max_wk_dates = 1, f"({weeks[0].strftime('%d %b %y')})"
+            for i in range(len(weeks) - 2, -1, -1):
+                if (weeks[i + 1] - weeks[i]).days == 7:
+                    cur_wk += 1
+                else:
+                    break
+        temp, start = 1, weeks[0]
+        max_wk, max_wk_dates = 1, f"({weeks[0].strftime('%d %b %y')})"
         for i in range(1, len(weeks)):
-            if (weeks[i]-weeks[i-1]).days == 7: temp+=1
+            if (weeks[i] - weeks[i - 1]).days == 7:
+                temp += 1
             else:
-                if temp > max_wk: max_wk = temp; max_wk_dates = f"({start.strftime('%d %b %y')} - {(weeks[i-1]+timedelta(days=6)).strftime('%d %b %y')})"
-                temp = 1; start = weeks[i]
-        if temp > max_wk: max_wk = temp; max_wk_dates = f"({start.strftime('%d %b %y')} - {(weeks[-1]+timedelta(days=6)).strftime('%d %b %y')})"
+                if temp > max_wk:
+                    max_wk = temp
+                    max_wk_dates = f"({start.strftime('%d %b %y')} - {(weeks[i-1] + timedelta(days=6)).strftime('%d %b %y')})"
+                temp, start = 1, weeks[i]
+        if temp > max_wk:
+            max_wk = temp
+            max_wk_dates = f"({start.strftime('%d %b %y')} - {(weeks[-1] + timedelta(days=6)).strftime('%d %b %y')})"
+
     cur_d, max_d, max_d_dates = 0, 0, "-"
     if days:
-        if (datetime.now().date() - days[-1]).days <= 1: cur_d = 1
-        for i in range(len(days)-2, -1, -1):
-            if (days[i+1]-days[i]).days == 1: cur_d+=1
-            else: break
-        temp, start = 1, days[0]; max_d, max_d_dates = 1, f"({days[0].strftime('%d %b')})"
+        if (now.date() - days[-1]).days <= 1:
+            cur_d = 1
+            for i in range(len(days) - 2, -1, -1):
+                if (days[i + 1] - days[i]).days == 1:
+                    cur_d += 1
+                else:
+                    break
+        temp, start = 1, days[0]
+        max_d, max_d_dates = 1, f"({days[0].strftime('%d %b')})"
         for i in range(1, len(days)):
-            if (days[i]-days[i-1]).days == 1: temp+=1
+            if (days[i] - days[i - 1]).days == 1:
+                temp += 1
             else:
-                if temp > max_d: max_d = temp; max_d_dates = f"({start.strftime('%d %b')} - {days[i-1].strftime('%d %b %y')})"
-                temp = 1; start = days[i]
-        if temp > max_d: max_d = temp; max_d_dates = f"({start.strftime('%d %b')} - {days[-1].strftime('%d %b %y')})"
-    return {'cur_week':cur_wk, 'max_week':max_wk, 'max_week_dates':max_wk_dates, 'cur_day':cur_d, 'max_day':max_d, 'max_day_dates':max_d_dates}
+                if temp > max_d:
+                    max_d = temp
+                    max_d_dates = f"({start.strftime('%d %b')} - {days[i-1].strftime('%d %b %y')})"
+                temp, start = 1, days[i]
+        if temp > max_d:
+            max_d = temp
+            max_d_dates = f"({start.strftime('%d %b')} - {days[-1].strftime('%d %b %y')})"
 
-def generate_streaks_box(df):
-    s = calculate_streaks(df)
-    return f"""<div class="streaks-section">
-        <h3 class="box-title">🔥 MOTIVATIE REEKSEN</h3>
-        <div class="streaks-container" style="display:flex; gap:30px; flex-wrap:wrap;">
-            <div style="flex:1; min-width:200px;">
-                <div class="streak-row"><span class="label">Huidig Wekelijks:</span><span class="val" style="color:var(--primary);">{s['cur_week']} weken</span></div>
-                <div class="streak-row"><span class="label">Record Wekelijks:</span><span class="val" style="color:var(--text);">{s['max_week']} weken</span></div>
+    return {
+        'cur_week': cur_wk, 'max_week': max_wk, 'max_week_dates': max_wk_dates,
+        'cur_day': cur_d, 'max_day': max_d, 'max_day_dates': max_d_dates,
+    }
+
+
+def generate_streaks_box(df, now):
+    s = calculate_streaks(df, now)
+    return f"""<div class="panel">
+        <h3 class="box-title">Motivatiereeksen</h3>
+        <div class="streaks-container">
+            <div class="streak-block">
+                <div class="streak-row"><span>Huidig wekelijks</span><strong class="accent-cyan">{s['cur_week']} weken</strong></div>
+                <div class="streak-row"><span>Record wekelijks</span><strong>{s['max_week']} weken</strong></div>
                 <div class="streak-sub">{s['max_week_dates']}</div>
             </div>
-            <div style="flex:1; min-width:200px;">
-                <div class="streak-row"><span class="label">Huidig Dagelijks:</span><span class="val" style="color:var(--primary);">{s['cur_day']} dagen</span></div>
-                <div class="streak-row"><span class="label">Record Dagelijks:</span><span class="val" style="color:var(--text);">{s['max_day']} dagen</span></div>
+            <div class="streak-block">
+                <div class="streak-row"><span>Huidig dagelijks</span><strong class="accent-pink">{s['cur_day']} dagen</strong></div>
+                <div class="streak-row"><span>Record dagelijks</span><strong>{s['max_day']} dagen</strong></div>
                 <div class="streak-sub">{s['max_day_dates']}</div>
             </div>
         </div>
     </div>"""
 
-def generate_bomb_countdowns(year):
-    if year != datetime.now().year: return ""
-    
-    goals = [
-        {"date": "03-28", "type": "Fietsen", "name": "Pajotse Parel"},
-        {"date": "05-01", "type": "Fietsen", "name": "Duvel on tour"},
-        {"date": "06-06", "type": "Fietsen", "name": "Rit Gooik + BBQ"},
-        {"date": "07-11", "type": "Fietsen", "name": "Vlaamse Ardennen"},
-        {"date": "08-08", "type": "Fietsen", "name": "Roubaix"}
+
+def generate_badges(df_yr):
+    rides_100 = int(((df_yr['Categorie'].isin(['Fiets', 'Zwift'])) & (df_yr['Afstand_km'] >= 100)).sum())
+    climbs_1k = int((df_yr['Hoogte'] >= 1000).sum())
+    doubles = int((df_yr.groupby(df_yr['Datum'].dt.date).size() >= 2).sum())
+    early = int((df_yr['Datum'].dt.hour < 8).sum())
+    late = int((df_yr['Datum'].dt.hour >= 20).sum())
+    if not df_yr.empty:
+        top_m = df_yr.groupby(df_yr['Datum'].dt.month)['Afstand_km'].sum()
+        best_m_idx = int(top_m.idxmax())
+        best_m_val = f"{NL_MONTHS[best_m_idx - 1]} ({fmt_int(top_m.max())} km)"
+    else:
+        best_m_val = "-"
+
+    badges = [
+        ("💯", "100+ km ritten", f"{rides_100}×"),
+        ("⛰️", "1.000+ m+ sessies", f"{climbs_1k}×"),
+        ("⚡", "Dubbele dagen", f"{doubles} dagen"),
+        ("🌅", "Vroege sessies (<08:00)", f"{early}×"),
+        ("🌙", "Avondsessies (≥20:00)", f"{late}×"),
+        ("📆", "Sterkste maand", best_m_val),
     ]
-    
-    today = datetime.now().date()
+    items = "".join(
+        f'<div class="badge-pill"><span>{ico}</span><div><div class="badge-lbl">{lbl}</div><strong>{val}</strong></div></div>'
+        for ico, lbl, val in badges
+    )
+    return f'<div class="panel"><h3 class="box-title">Prestatieoverzicht</h3><div class="badge-grid">{items}</div></div>'
+
+
+def generate_goal_countdowns(year, now):
+    if year != now.year:
+        return ""
+    goals = GOALS_BY_YEAR.get(year, [])
+    if not goals:
+        return f"""<div class="panel">
+            <h3 class="box-title accent-amber">Doelen &amp; Evenementen {year}</h3>
+            <p class="muted-note">Nog geen evenementen ingesteld voor {year}. Voeg ze toe in <code>GOALS_BY_YEAR[{year}]</code> in <code>maak_dashboard.py</code>.</p>
+        </div>"""
+
+    today = now.date()
     start_of_year = datetime(year, 1, 1).date()
-    
-    html = '<div class="streaks-section" style="margin-top:20px;"><h3 class="box-title" style="color:#facc15;">🧨 MISSIES & DOELEN (BOOM!)</h3><div style="display:flex; flex-direction:column; gap:12px;">'
-    
+    cards = ""
     for g in goals:
         month, day = map(int, g['date'].split('-'))
         target_date = datetime(year, month, day).date()
         days_left = (target_date - today).days
-        
-        icon = '🚴' if g['type'].lower() == 'fietsen' else '🚶'
-        
+        icon = '🚴' if g['type'].lower() == 'fietsen' else '🏃'
         if days_left > 0:
-            total_duration = (target_date - start_of_year).days
-            days_passed = (today - start_of_year).days
-            if total_duration <= 0: total_duration = 1
-            pct = max(0, min(100, (days_passed / total_duration) * 100))
-            
-            status_text = f"<span style='color:var(--primary); font-weight:700;'>Nog {days_left} d</span>"
-            fuse_html = f"""
-            <div style="margin-top:14px; height:4px; background:rgba(255,255,255,0.05); border-radius:2px; position:relative; width:100%;">
-                <div style="position:absolute; left:{pct}%; width:{100-pct}%; height:100%; background:linear-gradient(90deg, #facc15, #ef4444); border-radius:2px; box-shadow:0 0 6px #ef4444;"></div>
-                <div style="position:absolute; left:calc({pct}% - 8px); top:-10px; font-size:16px; filter:drop-shadow(0 0 4px #facc15); z-index:2;">💣</div>
-            </div>
-            """
+            total_dur = max(1, (target_date - start_of_year).days)
+            pct = max(0, min(100, ((today - start_of_year).days / total_dur) * 100))
+            status = f'<span class="accent-cyan fw-700">Nog {days_left} d</span>'
+            bar = f'<div class="goal-track"><div class="goal-fill" style="width:{pct:.1f}%;"></div></div>'
         elif days_left == 0:
-            status_text = "<span style='color:#ef4444; font-weight:800; animation: blink 1s infinite;'>💥 VANDAAG! BOOM! 💥</span>"
-            fuse_html = ""
+            status = '<span class="accent-amber fw-800 blink">VANDAAG!</span>'
+            bar = '<div class="goal-track"><div class="goal-fill" style="width:100%;"></div></div>'
         else:
-            status_text = "<span style='color:#10b981; font-weight:700;'>✅ Ontploft & Voltooid 💥</span>"
-            fuse_html = ""
-            
-        date_str = f"{day:02d}-{month:02d}"
-        
-        html += f"""
-        <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.05); padding:14px; border-radius:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-                <div style="display:flex; align-items:center; gap:10px;">
-                    <span style="font-size:20px;">{icon}</span>
-                    <div style="display:flex; flex-direction:column;">
-                        <strong style="color:var(--text); font-size:14px; line-height:1.2;">{g['name']}</strong>
-                        <span style="font-size:11px; color:var(--text_light); margin-top:2px;">{date_str}</span>
-                    </div>
+            status = '<span class="accent-mint fw-700">✅ Voltooid</span>'
+            bar = ""
+        cards += f"""<div class="goal-item">
+            <div class="goal-top">
+                <div class="goal-left">
+                    <span class="goal-icon">{icon}</span>
+                    <div><strong>{esc(g['name'])}</strong><div class="goal-date">{day:02d}-{month:02d}</div></div>
                 </div>
-                <div style="font-size:14px; text-align:right;">{status_text}</div>
+                <div>{status}</div>
             </div>
-            {fuse_html}
-        </div>
-        """
-        
-    html += '</div></div>'
-    return html
+            {bar}
+        </div>"""
+    return f'<div class="panel"><h3 class="box-title accent-amber">Doelen &amp; Evenementen {year}</h3><div class="goal-list">{cards}</div></div>'
+
 
 def generate_virtual_journey(df_yr):
-    dist = df_yr[df_yr['Categorie'].isin(['Fiets', 'Zwift', 'Hardlopen', 'Wandelen'])]['Afstand_km'].sum()
-    
-    # Precies 25 locaties tot 6000 km met vlaggen
+    dist = df_yr[df_yr['Categorie'].isin(DISTANCE_CATEGORIES)]['Afstand_km'].sum()
     milestones = [
-        ("🇧🇪 Gooik", 0), 
-        ("🇧🇪 Atomium", 25), 
-        ("🇧🇪 Lotto Park", 50),
-        ("🇫🇷 Roubaix Velodrome", 100),
-        ("🇫🇷 Stade de France", 200),
-        ("🇫🇷 Eiffeltoren", 250), 
-        ("🇳🇱 Johan Cruijff ArenA", 400),
-        ("🇩🇪 Signal Iduna Park", 600),
-        ("🇨🇭 Meer van Genève", 800), 
-        ("🇫🇷 Mont Ventoux", 1000), 
-        ("🇩🇪 Allianz Arena", 1200),
-        ("🇮🇹 San Siro", 1350),
-        ("🇮🇹 Colosseum", 1500), 
-        ("🇪🇸 Camp Nou", 1800), 
-        ("🇪🇸 Santiago Bernabéu", 2000), 
-        ("🇵🇹 Torre de Belém", 2200), 
-        ("🇬🇷 Akropolis", 2500), 
-        ("🇬🇧 Wembley", 2800), 
-        ("🇮🇨 El Teide", 3000), 
-        ("🇪🇬 Piramides", 3500),
-        ("🇳🇴 Noordkaap", 4000), 
-        ("🇦🇪 Burj Khalifa", 4500),
-        ("🇮🇳 Taj Mahal", 5000),
-        ("🇺🇸 Vrijheidsbeeld", 5500),
-        ("🇺🇸 Central Park", 6000)
+        ("🇧🇪 Gooik", 0), ("🇧🇪 Atomium", 25), ("🇧🇪 Lotto Park", 50),
+        ("🇫🇷 Roubaix Velodrome", 100), ("🇫🇷 Stade de France", 200), ("🇫🇷 Eiffeltoren", 250),
+        ("🇳🇱 Johan Cruijff ArenA", 400), ("🇩🇪 Signal Iduna Park", 600), ("🇨🇭 Meer van Genève", 800),
+        ("🇫🇷 Mont Ventoux", 1000), ("🇩🇪 Allianz Arena", 1200), ("🇮🇹 San Siro", 1350),
+        ("🇮🇹 Colosseum", 1500), ("🇪🇸 Camp Nou", 1800), ("🇪🇸 Santiago Bernabéu", 2000),
+        ("🇵🇹 Torre de Belém", 2200), ("🇬🇷 Akropolis", 2500), ("🇬🇧 Wembley", 2800),
+        ("🇮🇨 El Teide", 3000), ("🇪🇬 Piramides", 3500), ("🇳🇴 Noordkaap", 4000),
+        ("🇦🇪 Burj Khalifa", 4500), ("🇮🇳 Taj Mahal", 5000), ("🇺🇸 Vrijheidsbeeld", 5500),
+        ("🇺🇸 Central Park", 6000),
     ]
-    
     passed = [m[0] for m in milestones if dist >= m[1]]
-    passed_str = ", ".join(passed) if passed else "Nog nergens"
-    
-    current_m = milestones[0]
-    next_m = milestones[1]
-    
-    for i in range(len(milestones)-1):
-        if dist >= milestones[i][1] and dist < milestones[i+1][1]:
-            current_m = milestones[i]
-            next_m = milestones[i+1]
+    passed_str = ", ".join(passed) if passed else "Nog niet vertrokken"
+
+    current_m, next_m = milestones[-1], milestones[-1]
+    for i in range(len(milestones) - 1):
+        if milestones[i][1] <= dist < milestones[i + 1][1]:
+            current_m, next_m = milestones[i], milestones[i + 1]
             break
-            
-    if dist >= milestones[-1][1]:
-        current_m = milestones[-1]
-        next_m = milestones[-1]
-        
-    pct = 100 if current_m == next_m else ((dist - current_m[1]) / (next_m[1] - current_m[1])) * 100
-    pct = min(100, max(0, pct))
-    
-    html = f"""
-    <div class="streaks-section" style="margin-bottom:20px; background:linear-gradient(145deg, #151236, #0b0914);">
-        <h3 class="box-title">🌍 DE VIRTUELE REIS</h3>
-        
-        <div style="font-size:11px; color:var(--text_light); margin-bottom:12px; line-height:1.5;">
-            <strong>Gepasseerd:</strong> <span style="color:var(--primary);">{passed_str}</span>
+
+    if current_m == next_m:
+        pct = 100.0
+        sub_txt = f"Eindbestemming bereikt met <strong>{fmt_int(dist)} km</strong>!"
+    else:
+        pct = min(100.0, max(0.0, ((dist - current_m[1]) / (next_m[1] - current_m[1])) * 100))
+        sub_txt = f"Huidige stand: <strong>{fmt_int(dist)} km</strong> • Nog <strong>{fmt_int(next_m[1] - dist)} km</strong> tot {next_m[0]}"
+
+    return f"""<div class="panel journey-panel">
+        <div class="journey-head">
+            <h3 class="box-title" style="margin:0;">De Virtuele Reis</h3>
+            <span class="journey-note">Fiets, Zwift, Hardlopen &amp; Wandelen</span>
         </div>
-        
-        <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
-            <span style="font-size:13px; font-weight:600; color:var(--text);">{current_m[0]}</span>
-            <span style="font-size:13px; font-weight:600; color:var(--text_light);">{next_m[0]}</span>
+        <div class="journey-passed"><strong>Gepasseerd:</strong> <span class="accent-cyan">{passed_str}</span></div>
+        <div class="journey-labels">
+            <span>{current_m[0]}</span>
+            <span class="muted">{next_m[0]}</span>
         </div>
-        <div style="height:12px; background:rgba(255,255,255,0.05); border-radius:6px; position:relative; overflow:hidden;">
-            <div style="position:absolute; left:0; top:0; height:100%; width:{pct}%; background:linear-gradient(90deg, var(--primary), #ff007f); border-radius:6px;"></div>
+        <div class="journey-track">
+            <div class="journey-fill" style="width:{pct:.2f}%;"></div>
+            <div class="journey-dot" style="left:{pct:.2f}%;"></div>
         </div>
-        <div style="text-align:center; font-size:11px; color:var(--text_light); margin-top:8px;">
-            Huidige score: <strong>{dist:,.0f} km</strong>. Nog <strong>{(next_m[1] - dist):,.0f} km</strong> tot {next_m[0]}.
-        </div>
-    </div>
-    """
-    return html
+        <div class="journey-sub">{sub_txt}</div>
+    </div>"""
 
-def create_season_radar(df_yr):
-    df_s = df_yr.copy()
-    if df_s.empty: return ""
-    
-    def get_season(month):
-        if month in [3, 4, 5]: return 'Lente'
-        elif month in [6, 7, 8]: return 'Zomer'
-        elif month in [9, 10, 11]: return 'Herfst'
-        else: return 'Winter'
-        
-    df_s['Seizoen'] = df_s['Datum'].dt.month.apply(get_season)
-    
-    seasons = ['Lente', 'Zomer', 'Herfst', 'Winter']
-    stats = df_s.groupby('Seizoen').agg({'Afstand_km':'sum', 'Beweegtijd_sec':'sum', 'Hoogte':'sum', 'Datum':'count'}).rename(columns={'Datum':'Sessies'}).reindex(seasons).fillna(0)
-    
-    max_dist = stats['Afstand_km'].max() or 1
-    max_tijd = stats['Beweegtijd_sec'].max() or 1
-    max_hoogte = stats['Hoogte'].max() or 1
-    max_sessies = stats['Sessies'].max() or 1
-    
-    fig = go.Figure()
-    
-    colors = {'Lente': '#39ff14', 'Zomer': '#ffff00', 'Herfst': '#ff5f1f', 'Winter': '#00ffff'}
-    
-    for s in seasons:
-        if stats.loc[s, 'Sessies'] == 0: continue
-        
-        r_vals = [
-            (stats.loc[s, 'Afstand_km'] / max_dist) * 100,
-            (stats.loc[s, 'Beweegtijd_sec'] / max_tijd) * 100,
-            (stats.loc[s, 'Hoogte'] / max_hoogte) * 100,
-            (stats.loc[s, 'Sessies'] / max_sessies) * 100
-        ]
-        r_vals.append(r_vals[0]) 
-        
-        real_vals = [
-            f"{stats.loc[s, 'Afstand_km']:,.0f} km",
-            f"{stats.loc[s, 'Beweegtijd_sec']/3600:.1f} u",
-            f"{stats.loc[s, 'Hoogte']:,.0f} m+",
-            f"{int(stats.loc[s, 'Sessies'])} sessies"
-        ]
-        real_vals.append(real_vals[0])
-        
-        theta = ['Afstand', 'Tijd', 'Hoogtemeters', 'Sessies', 'Afstand']
-        
-        fig.add_trace(go.Scatterpolar(
-            r=r_vals, theta=theta, 
-            mode='lines+markers',
-            name=s, 
-            line=dict(color=colors[s], width=3),
-            marker=dict(size=6, color=colors[s]),
-            opacity=0.9,
-            hoverinfo='text', text=real_vals,
-            showlegend=True
-        ))
-        
-    fig.update_layout(
-        title='🍂 Seizoens-profiel (Neon)', template='plotly_dark',
-        polar=dict(
-            radialaxis=dict(visible=False, range=[0, 100]), 
-            bgcolor='rgba(0,0,0,0)',
-            angularaxis=dict(linecolor='rgba(255,255,255,0.1)', gridcolor='rgba(255,255,255,0.1)')
-        ),
-        margin=dict(t=50,b=60,l=30,r=30), height=320, 
-        paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
-        font=dict(color='#94a3b8'),
-        legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center")
-    )
-    return f'<div class="chart-box">{fig.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
 
-def create_monthly_charts(df_cur, df_prev, year):
-    months = ['Jan','Feb','Mrt','Apr','Mei','Jun','Jul','Aug','Sep','Okt','Nov','Dec']
-    def get_m(df, cats): return df[df['Categorie'].isin(cats)].groupby(df['Datum'].dt.month)['Afstand_km'].sum().reindex(range(1,13), fill_value=0)
-    pt = get_m(df_prev, ['Fiets', 'Zwift']); cz = get_m(df_cur, ['Zwift']); co = get_m(df_cur, ['Fiets'])
-    fb = go.Figure()
-    fb.add_trace(go.Bar(x=months, y=pt, name=f"{year-1}", marker_color=COLORS['ref_gray'], offsetgroup=1))
-    fb.add_trace(go.Bar(x=months, y=cz, name=f"{year} Zwift", marker_color=COLORS['zwift'], offsetgroup=2))
-    fb.add_trace(go.Bar(x=months, y=co, name=f"{year} Buiten", marker_color=COLORS['bike_out'], base=cz, offsetgroup=2))
-    fb.update_layout(title='🚴 Fietsen (km)', template='plotly_dark', barmode='group', margin=dict(t=50,b=60,l=10,r=10), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center"), xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True, gridcolor='rgba(255,255,255,0.05)'), font=dict(color='#94a3b8'))
-    
-    pr = get_m(df_prev, ['Hardlopen']); cr = get_m(df_cur, ['Hardlopen'])
-    fr = go.Figure()
-    fr.add_trace(go.Bar(x=months, y=pr, name=f"{year-1}", marker_color=COLORS['ref_gray']))
-    fr.add_trace(go.Bar(x=months, y=cr, name=f"{year}", marker_color=COLORS['run']))
-    fr.update_layout(title='🏃 Hardlopen (km)', template='plotly_dark', barmode='group', margin=dict(t=50,b=60,l=10,r=10), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center"), xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True, gridcolor='rgba(255,255,255,0.05)'), font=dict(color='#94a3b8'))
-    return f'<div class="chart-grid"><div class="chart-box">{fb.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div><div class="chart-box">{fr.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div></div>'
-
-def create_all_time_charts(df):
-    df_trend = df.groupby(['Jaar', 'Categorie']).agg(
-        Afstand=('Afstand_km', 'sum'),
-        Uren=('Beweegtijd_sec', lambda x: sum(x)/3600),
-        Sessies=('Datum', 'count')
-    ).reset_index().sort_values('Jaar')
-    
-    if df_trend.empty: return ""
-    
-    # 1. Totaal Kilometers (Geen Krachttraining, Padel, Zwemmen)
-    df_dist = df_trend[~df_trend['Categorie'].isin(['Padel', 'Krachttraining', 'Zwemmen'])]
-    fig_dist = px.bar(df_dist, x='Jaar', y='Afstand', color='Categorie', title='📈 Evolutie: Kilometers',
-                      color_discrete_map=CAT_COLORS, template='plotly_dark', barmode='stack')
-    fig_dist.update_layout(margin=dict(t=50,b=40,l=0,r=0), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
-                           xaxis=dict(title="", tickmode='linear'), yaxis=dict(title="", gridcolor='rgba(255,255,255,0.05)'),
-                           legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center"), font=dict(color='#94a3b8'))
-    
-    # 2. Totaal Sessies per jaar (Inclusief Legende)
-    fig_sess = px.bar(df_trend, x='Jaar', y='Sessies', color='Categorie', title='👟 Evolutie: Sessies',
-                      color_discrete_map=CAT_COLORS, template='plotly_dark', barmode='stack')
-    fig_sess.update_layout(margin=dict(t=50,b=60,l=0,r=0), height=320, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
-                           xaxis=dict(title="", tickmode='linear'), yaxis=dict(title="", gridcolor='rgba(255,255,255,0.05)'),
-                           legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center"), font=dict(color='#94a3b8'))
-    
-    # 3. Totaal Uren per jaar (Inclusief Legende)
-    fig_hrs = px.bar(df_trend, x='Jaar', y='Uren', color='Categorie', title='⏱️ Evolutie: Uren',
-                     color_discrete_map=CAT_COLORS, template='plotly_dark', barmode='stack')
-    fig_hrs.update_layout(margin=dict(t=50,b=60,l=0,r=0), height=320, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
-                          xaxis=dict(title="", tickmode='linear'), yaxis=dict(title="", gridcolor='rgba(255,255,255,0.05)'),
-                          legend=dict(orientation="h", y=-0.25, x=0.5, xanchor="center"), font=dict(color='#94a3b8'))
-
-    html = f'<div class="chart-box full-width">{fig_dist.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
-    html += f'<div class="chart-grid"><div class="chart-box">{fig_sess.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
-    html += f'<div class="chart-box">{fig_hrs.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div></div>'
-    return html
-
-def create_heatmap(df_yr):
-    df_hm = df_yr.copy(); df_hm['Uur'] = df_hm['Datum'].dt.hour; df_hm['Weekdag'] = df_hm['Datum'].dt.day_name()
-    days_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-    nl_days = {'Monday':'Ma', 'Tuesday':'Di', 'Wednesday':'Wo', 'Thursday':'Do', 'Friday':'Vr', 'Saturday':'Za', 'Sunday':'Zo'}
-    grouped = df_hm.groupby(['Weekdag', 'Uur']).size().reset_index(name='Aantal')
-    pivot = grouped.pivot(index='Uur', columns='Weekdag', values='Aantal').fillna(0).reindex(columns=days_order)
-    if pivot.empty: return ""
-    fig = go.Figure(data=go.Heatmap(z=pivot.values, x=[nl_days[d] for d in pivot.columns], y=pivot.index, colorscale=[[0, 'rgba(255,255,255,0.03)'], [1, COLORS['bike_out']]], showscale=False))
-    fig.update_layout(title='📅 Uur-Hittekaart', template='plotly_dark', margin=dict(t=50,b=40,l=10,r=10), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', yaxis=dict(title='', range=[6, 23], fixedrange=True), xaxis=dict(fixedrange=True), font=dict(color='#94a3b8'))
-    return f'<div class="chart-box">{fig.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
-
-def create_strength_freq_chart(df_yr):
-    df_s = df_yr[df_yr['Categorie'] == 'Krachttraining']
-    if df_s.empty: return ""
-    counts = df_s.groupby(df_s['Datum'].dt.month).size().reindex(range(1,13), fill_value=0)
-    months = ['Jan','Feb','Mrt','Apr','Mei','Jun','Jul','Aug','Sep','Okt','Nov','Dec']
-    fig = go.Figure()
-    fig.add_trace(go.Bar(x=months, y=counts, marker_color=COLORS['strength'], text=counts, textposition='auto'))
-    fig.add_shape(type="line", x0=-0.5, y0=8, x1=11.5, y1=8, line=dict(color="rgba(255,255,255,0.2)", width=1, dash="dot"))
-    fig.update_layout(title='🏋️ Kracht (Sessies per maand)', template='plotly_dark', margin=dict(t=50,b=40,l=10,r=10), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', yaxis=dict(title='', fixedrange=True, gridcolor='rgba(255,255,255,0.05)'), xaxis=dict(fixedrange=True), font=dict(color='#94a3b8'))
-    return f'<div class="chart-box">{fig.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
-
-def create_scatter_plot(df_yr):
-    df_bike = df_yr[df_yr['Categorie'] == 'Fiets']; df_zwift = df_yr[df_yr['Categorie'] == 'Zwift']; df_run = df_yr[df_yr['Categorie'] == 'Hardlopen']
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=df_bike['Afstand_km'], y=df_bike['Gem_Snelheid'], mode='markers', name='Fiets', marker=dict(color=COLORS['bike_out'], size=8), text=df_bike['Naam']))
-    fig.add_trace(go.Scatter(x=df_zwift['Afstand_km'], y=df_zwift['Gem_Snelheid'], mode='markers', name='Zwift', marker=dict(color=COLORS['zwift'], size=8), text=df_zwift['Naam']))
-    fig.add_trace(go.Scatter(x=df_run['Afstand_km'], y=df_run['Gem_Snelheid'], mode='markers', name='Loop', marker=dict(color=COLORS['run'], size=8), text=df_run['Naam']))
-    fig.update_layout(title='⚡ Snelheid vs Afstand', template='plotly_dark', margin=dict(t=50,b=60,l=0,r=10), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', legend=dict(orientation="h", y=-0.3, x=0.5, xanchor="center"), xaxis=dict(gridcolor='rgba(255,255,255,0.05)'), yaxis=dict(gridcolor='rgba(255,255,255,0.05)'), font=dict(color='#94a3b8'))
-    return f'<div class="chart-box">{fig.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
-
-def create_zone_pie(df_yr):
-    df_hr = df_yr[(df_yr['Hartslag'] > 0) & (df_yr['Hartslag'].notna())].copy()
-    if df_hr.empty: return ""
-    df_hr['Zone'] = df_hr['Hartslag'].apply(determine_zone)
-    color_map = {'Z1 Herstel': COLORS['z1'], 'Z2 Duur': COLORS['z2'], 'Z3 Tempo': COLORS['z3'], 'Z4 Drempel': COLORS['z4'], 'Z5 Max': COLORS['z5']}
-    counts = df_hr['Zone'].value_counts().reset_index()
-    fig = go.Figure(data=[go.Pie(labels=counts['Zone'], values=counts['count'], hole=0.6, marker=dict(colors=[color_map.get(z, '#334155') for z in counts['Zone']]))])
-    fig.update_layout(title='❤️ Hartslagzones', template='plotly_dark', margin=dict(t=50,b=40,l=0,r=10), height=300, paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', font=dict(color='#94a3b8'))
-    return f'<div class="chart-box">{fig.to_html(full_html=False, include_plotlyjs="cdn", config=PLOT_CONFIG)}</div>'
-
+# --- KAARTEN & TABELLEN ---
 def generate_kpi(lbl, val, icon, diff_html, unit="", extra_html=""):
-    val_html = f"{val}"
-    if unit: val_html += f' <span style="font-size: 14px; color: var(--text_light); font-weight: 600;">{unit}</span>'
-    return f"""<div class="kpi-card"><div style="display:flex;justify-content:space-between;"><div class="lbl" style="font-size:12px;color:var(--text_light);font-weight:700;text-transform:uppercase;letter-spacing:0.5px;">{lbl}</div><div class="icon" style="font-size:18px;">{icon}</div></div><div class="val" style="font-size:26px;font-weight:800;color:var(--text);margin:8px 0 2px 0; font-variant-numeric: tabular-nums;">{val_html}</div><div style="font-size:13px;">{diff_html}</div>{extra_html}</div>"""
+    val_html = f'{val}' + (f' <span class="kpi-unit">{unit}</span>' if unit else '')
+    return f"""<div class="kpi-card">
+        <div class="kpi-top"><span class="kpi-lbl">{lbl}</span><span class="kpi-icon">{icon}</span></div>
+        <div class="kpi-val">{val_html}</div>
+        <div class="kpi-diff">{diff_html}</div>
+        {extra_html}
+    </div>"""
+
 
 def generate_sport_cards(df_yr, df_prev_comp):
     html = '<div class="sport-grid">'
-    cp = df_yr['Categorie'].unique(); co = ['Fiets', 'Zwift', 'Hardlopen', 'Krachttraining', 'Padel', 'Wandelen', 'Zwemmen', 'Overig']
-    cats = [c for c in co if c in cp] + [c for c in cp if c not in co]
-    
+    cp = df_yr['Categorie'].unique()
+    order = ['Fiets', 'Zwift', 'Hardlopen', 'Krachttraining', 'Padel', 'Wandelen', 'Zwemmen', 'Overig']
+    cats = [c for c in order if c in cp] + [c for c in cp if c not in order]
+
     for cat in cats:
-        df_s = df_yr[df_yr['Categorie'] == cat]; df_p = df_prev_comp[df_prev_comp['Categorie'] == cat] if df_prev_comp is not None else pd.DataFrame()
-        if df_s.empty: continue
+        df_s = df_yr[df_yr['Categorie'] == cat]
+        df_p = df_prev_comp[df_prev_comp['Categorie'] == cat] if df_prev_comp is not None else pd.DataFrame()
+        if df_s.empty:
+            continue
         icon, color = get_sport_style(cat)
-        
-        n=len(df_s); np=len(df_p); d=df_s['Afstand_km'].sum(); dp=df_p['Afstand_km'].sum() if not df_p.empty else 0
-        t=df_s['Beweegtijd_sec'].sum(); tp=df_p['Beweegtijd_sec'].sum() if not df_p.empty else 0
-        elev=df_s['Hoogte'].sum(); elevp=df_p['Hoogte'].sum() if not df_p.empty else 0
-        hr=df_s['Hartslag'].mean(); wt=df_s['Wattage'].mean() if 'Wattage' in df_s.columns else None
+        n, np_cnt = len(df_s), len(df_p)
+        d, dp = df_s['Afstand_km'].sum(), (df_p['Afstand_km'].sum() if not df_p.empty else 0)
+        t, tp = df_s['Beweegtijd_sec'].sum(), (df_p['Beweegtijd_sec'].sum() if not df_p.empty else 0)
+        elev, elevp = df_s['Hoogte'].sum(), (df_p['Hoogte'].sum() if not df_p.empty else 0)
+        hr = weighted_mean_hr(df_s)
+        wt = df_s['Wattage'].mean() if 'Wattage' in df_s.columns else np.nan
         cal = df_s['Calorieën'].sum() if 'Calorieën' in df_s.columns else 0
-        
-        spd = f"{(d/(t/3600)):.1f} km/u" if t > 0 and cat not in ['Padel','Krachttraining'] else "-"
-        if cat == 'Hardlopen' and d > 0: spd = f"{int((t/d)//60)}:{int((t/d)%60):02d} /km"
-        
-        rows = f"""<div class="stat-row"><span>Sessies</span><div class="val-group"><strong>{n}</strong>{format_diff_html(n,np) if df_prev_comp is not None else ''}</div></div>
-                   <div class="stat-row"><span>Tijd</span><div class="val-group"><strong>{format_time(t)}</strong>{format_diff_html(t/3600,tp/3600,"u") if df_prev_comp is not None else ''}</div></div>"""
-        
-        if cat not in ['Padel','Krachttraining']: 
-            rows += f"""<div class="stat-row"><span>Afstand</span><div class="val-group"><strong>{d:,.0f} km</strong>{format_diff_html(d,dp) if df_prev_comp is not None else ''}</div></div>
-                        <div class="stat-row"><span>Snelheid</span><strong>{spd}</strong></div>"""
+
+        spd = f"{fmt_dec(d / (t / 3600), 1)} km/u" if t > 0 and cat not in ['Padel', 'Krachttraining'] else "-"
+        if cat == 'Hardlopen' and d > 0:
+            sec_km = t / d
+            spd = f"{int(sec_km // 60)}:{int(sec_km % 60):02d} /km"
+
+        rows = (
+            f'<div class="stat-row"><span>Sessies</span><div class="val-group"><strong>{n}</strong>'
+            f'{format_diff_html(n, np_cnt, "", 0) if df_prev_comp is not None else ""}</div></div>'
+            f'<div class="stat-row"><span>Tijd</span><div class="val-group"><strong>{format_time(t)}</strong>'
+            f'{format_diff_html(t / 3600, tp / 3600, "u", 1) if df_prev_comp is not None else ""}</div></div>'
+        )
+        if cat not in ['Padel', 'Krachttraining']:
+            rows += (
+                f'<div class="stat-row"><span>Afstand</span><div class="val-group"><strong>{fmt_int(d)} km</strong>'
+                f'{format_diff_html(d, dp, "km", 1) if df_prev_comp is not None else ""}</div></div>'
+                f'<div class="stat-row"><span>Snelheid</span><strong>{spd}</strong></div>'
+            )
             if elev > 0:
-                rows += f"""<div class="stat-row"><span>Hoogte</span><div class="val-group"><strong>{elev:,.0f} m+</strong>{format_diff_html(elev,elevp,"m") if df_prev_comp is not None else ''}</div></div>"""
-        
-        if pd.notna(wt) and wt>0: rows += f'<div class="stat-row"><span>Wattage</span><strong>⚡ {wt:.0f} W</strong></div>'
-        if pd.notna(hr) and hr>0: rows += f'<div class="stat-row"><span>Hartslag</span><strong class="secure-hr" data-hr="{hr:.0f}">❤️ ***</strong></div>'
-        if cal > 0: rows += f'<div class="stat-row"><span>Energie</span><strong>🔥 {cal:,.0f} kcal</strong></div>'
-            
-        html += f"""<div class="sport-card"><div class="sport-header" style="color:{color}"><div class="icon-circle" style="background:rgba(255,255,255,0.05); border:1px solid {color}40;">{icon}</div><h3>{cat}</h3></div><div class="sport-body">{rows}</div></div>"""
+                rows += (
+                    f'<div class="stat-row"><span>Hoogte</span><div class="val-group"><strong>{fmt_int(elev)} m+</strong>'
+                    f'{format_diff_html(elev, elevp, "m", 0) if df_prev_comp is not None else ""}</div></div>'
+                )
+        if pd.notna(wt) and wt > 0:
+            rows += f'<div class="stat-row"><span>Gem. vermogen</span><strong>⚡ {fmt_int(wt)} W</strong></div>'
+        if pd.notna(hr) and hr > 0:
+            rows += f'<div class="stat-row"><span>Gem. hartslag</span><strong>❤️ {fmt_int(hr)} bpm</strong></div>'
+        if cal > 0:
+            rows += f'<div class="stat-row"><span>Energie</span><strong>🔥 {fmt_int(cal)} kcal</strong></div>'
+
+        html += f"""<div class="sport-card" style="--card-accent:{color};">
+            <div class="sport-header">
+                <div class="icon-circle" style="border-color:{color}66; background:{color}1a;">{icon}</div>
+                <h3 style="color:{color}; margin:0;">{cat}</h3>
+            </div>
+            <div class="sport-body">{rows}</div>
+        </div>"""
     return html + '</div>'
 
+
 def generate_yearly_gear(df_yr, df_all, all_time_mode=False):
-    df_g = df_all if all_time_mode else df_yr
-    df_g = df_g.dropna(subset=['Gear']).copy()
-    df_g = df_g[df_g['Gear'].str.strip() != '']
-    if df_g.empty: return '<p style="color:var(--text_light); font-size:13px; padding:20px;">Geen materiaalgegevens bekend.</p>'
-    
-    gears = df_g['Gear'].unique()
-    html = '<div class="kpi-grid">'
-    
-    for g in gears:
+    df_g = (df_all if all_time_mode else df_yr).dropna(subset=['Gear']).copy()
+    df_g = df_g[df_g['Gear'].astype(str).str.strip() != '']
+    if df_g.empty:
+        return '<p class="muted-note">Geen materiaalgegevens bekend.</p>'
+
+    html = '<div class="kpi-grid gear-grid">'
+    for g in df_g['Gear'].unique():
         dy = df_g[df_g['Gear'] == g]
-        ky = dy['Afstand_km'].sum()
-        sy = dy['Beweegtijd_sec'].sum()
-        
-        act_mode = dy['Categorie'].mode()[0] if not dy.empty else 'Fiets'
-        icon = '👟' if act_mode in ['Hardlopen', 'Wandelen'] else '🚲'
-        verb = 'Gelopen' if icon == '👟' else 'Gereden'
-        
+        ky, sy = dy['Afstand_km'].sum(), dy['Beweegtijd_sec'].sum()
+        act_mode = dy['Categorie'].mode().iloc[0] if not dy.empty else 'Fiets'
+        is_shoe = act_mode in ['Hardlopen', 'Wandelen']
+        icon, verb = ('👟', 'Gelopen') if is_shoe else ('🚲', 'Gereden')
+
         da = df_all[df_all['Gear'] == g]
-        ka = da['Afstand_km'].sum()
-        sa = da['Beweegtijd_sec'].sum()
-        
-        html += f"""
-        <div class="kpi-card" style="display:flex; flex-direction:column; gap:12px;">
-            <div style="display:flex;align-items:center;gap:10px;">
-                <span style="font-size:22px;">{icon}</span>
-                <strong style="font-size:14px; line-height:1.2; color:var(--text);">{g}</strong>
-            </div>
-            
-            <div style="background:rgba(0,0,0,0.2); border:1px solid rgba(255,255,255,0.05); padding:12px; border-radius:8px;">
-                <div style="font-size:10px; color:var(--text_light); text-transform:uppercase; font-weight:800; margin-bottom:4px; letter-spacing:0.5px;">{verb} {"Totaal" if all_time_mode else "Dit Jaar"}</div>
-                <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-                    <span style="font-size:20px; font-weight:800; color:var(--text); font-variant-numeric: tabular-nums;">{ky:,.0f} km</span>
-                    <span style="font-size:13px; color:var(--text_light); font-weight:600;">⏱️ {sy/3600:,.1f} u</span>
-                </div>
-            </div>
-            """
-        
+        ka, sa = da['Afstand_km'].sum(), da['Beweegtijd_sec'].sum()
+
+        wear_html = ""
+        if is_shoe and act_mode == 'Hardlopen':
+            wp = min(100.0, (ka / SHOE_WEAR_KM) * 100)
+            w_col = COLORS['coral'] if wp >= 85 else (COLORS['amber'] if wp >= 65 else COLORS['mint'])
+            wear_html = (
+                f'<div class="wear-wrap"><div class="wear-top"><span>Slijtage-indicatie</span>'
+                f'<span>{fmt_int(ka)} / {SHOE_WEAR_KM} km</span></div>'
+                f'<div class="wear-track"><div class="wear-fill" style="width:{wp:.1f}%; background:{w_col};"></div></div></div>'
+            )
+
+        all_time_html = ""
         if not all_time_mode:
-            html += f"""
-            <div style="padding:4px 8px;">
-                <div style="font-size:10px; color:var(--text_light); text-transform:uppercase; font-weight:700; margin-bottom:4px; letter-spacing:0.5px;">All-Time Totaal</div>
-                <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-                    <span style="font-size:15px; font-weight:700; color:var(--text_light); font-variant-numeric: tabular-nums;">{ka:,.0f} km</span>
-                    <span style="font-size:12px; color:var(--text_light); font-weight:600;">{sa/3600:,.1f} u</span>
-                </div>
+            all_time_html = f"""<div class="gear-sub">
+                <span>All-time totaal</span>
+                <strong>{fmt_int(ka)} km • {fmt_dec(sa / 3600, 1)} u</strong>
             </div>"""
-            
-        html += "</div>"
-    return html + "</div>"
+
+        html += f"""<div class="kpi-card gear-card">
+            <div class="gear-head"><span>{icon}</span><strong>{esc(g)}</strong></div>
+            <div class="gear-main">
+                <div class="gear-lbl">{verb} {"Totaal" if all_time_mode else "Dit Jaar"}</div>
+                <div class="gear-vals">
+                    <span class="gear-km">{fmt_int(ky)} km</span>
+                    <span class="gear-hr">⏱️ {fmt_dec(sy / 3600, 1)} u</span>
+                </div>
+            </div>
+            {all_time_html}
+            {wear_html}
+        </div>"""
+    return html + '</div>'
+
 
 def generate_hall_of_fame(df):
     html = '<div class="hof-grid">'
     df_h = df.dropna(subset=['Datum']).copy()
+    has_id = 'Activiteits-ID' in df_h.columns
+
     for cat in ['Fiets', 'Zwift', 'Hardlopen']:
         df_s = df_h[df_h['Categorie'] == cat]
-        if df_s.empty: continue
+        if df_s.empty:
+            continue
         icon, color = get_sport_style(cat)
-        def t3(col,u,pace=False):
-            ds = df_s.sort_values(col, ascending=False).head(3); r=""
-            for i,(_,row) in enumerate(ds.iterrows()):
-                v=row[col]; val=f"{v:.1f} {u}"
-                if pace: val=f"{int((3600/v)//60)}:{int((3600/v)%60):02d} /km"
-                elif u=='W': val=f"{v:.0f} W"
-                elif u=='m+': val=f"{v:,.0f} {u}"
-                
-                r += f"""
-                <div class="top3-item" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:6px;">
-                    <span style="font-weight:600; color:var(--text); font-size:13px;">{"🥇🥈🥉"[i]} {val}</span>
-                    <span class="date" style="font-size:11px; color:var(--text_light); background:rgba(255,255,255,0.05); padding:2px 8px; border-radius:12px;">{row["Datum"].strftime("%d-%m-%y")}</span>
+
+        def t3(col, u, pace=False):
+            sub = df_s[(df_s[col].notna()) & (df_s[col] > 0)]
+            if sub.empty:
+                return '<div class="muted-note" style="font-size:12px;">Geen gegevens</div>'
+            ds = sub.sort_values(col, ascending=False).head(3)
+            r = ""
+            for i, (_, row) in enumerate(ds.iterrows()):
+                v = float(row[col])
+                if pace:
+                    sec = 3600 / v
+                    val = f"{int(sec // 60)}:{int(sec % 60):02d} /km"
+                elif u == 'W':
+                    val = f"{fmt_int(v)} W"
+                elif u == 'm+':
+                    val = f"{fmt_int(v)} {u}"
+                else:
+                    val = f"{fmt_dec(v, 1)} {u}"
+                name_raw = str(row.get('Naam', ''))
+                short_name = esc(name_raw[:34] + '…' if len(name_raw) > 34 else name_raw)
+                if has_id and pd.notna(row.get('Activiteits-ID')) and str(row['Activiteits-ID']).strip():
+                    aid = esc(str(row['Activiteits-ID']).split('.')[0])
+                    name_html = f'<a href="https://www.strava.com/activities/{aid}" target="_blank" rel="noopener">{short_name}</a>'
+                else:
+                    name_html = short_name
+                r += f"""<div class="top3-item">
+                    <div>
+                        <div class="top3-val">{"🥇🥈🥉"[i]} {val}</div>
+                        <div class="top3-name">{name_html}</div>
+                    </div>
+                    <span class="date-pill">{row["Datum"].strftime("%d-%m-%y")}</span>
                 </div>"""
             return r
-        
-        secs = f'<div class="hof-sec"><div class="sec-lbl">Langste Afstand</div>{t3("Afstand_km","km")}</div>'
-        if 'Hoogte' in df_s.columns and df_s['Hoogte'].sum() > 0:
-            secs += f'<div class="hof-sec" style="margin-top:10px;"><div class="sec-lbl">Meeste Hoogtemeters</div>{t3("Hoogte","m+")}</div>'
-        if cat == 'Zwift' and 'Wattage' in df_s.columns: 
-            secs += f'<div class="hof-sec" style="margin-top:10px;"><div class="sec-lbl">Hoogste Wattage</div>{t3("Wattage","W")}</div>'
-        else: 
-            secs += f'<div class="hof-sec" style="margin-top:10px;"><div class="sec-lbl">Snelste Gem.</div>{t3("Gem_Snelheid","km/u",cat=="Hardlopen")}</div>'
-        html += f"""<div class="hof-card"><div class="hof-header" style="color:{color}; font-size:18px; font-weight:700; display:flex; gap:8px; align-items:center; margin-bottom:15px;">{icon} {cat}</div>{secs}</div>"""
+
+        secs = f'<div class="hof-sec"><div class="sec-lbl">Langste afstand</div>{t3("Afstand_km", "km")}</div>'
+        if df_s['Hoogte'].sum() > 0:
+            secs += f'<div class="hof-sec"><div class="sec-lbl">Meeste hoogtemeters</div>{t3("Hoogte", "m+")}</div>'
+        if cat == 'Zwift' and 'Wattage' in df_s.columns and df_s['Wattage'].fillna(0).sum() > 0:
+            secs += f'<div class="hof-sec"><div class="sec-lbl">Hoogste gem. vermogen</div>{t3("Wattage", "W")}</div>'
+        else:
+            secs += f'<div class="hof-sec"><div class="sec-lbl">Snelste gemiddelde</div>{t3("Gem_Snelheid", "km/u", cat == "Hardlopen")}</div>'
+
+        html += f"""<div class="hof-card" style="--card-accent:{color};">
+            <div class="hof-header" style="color:{color};"><span>{icon}</span> {cat}</div>
+            {secs}
+        </div>"""
     return html + '</div>'
 
-def generate_logbook(df):
+
+def generate_logbook(df, yr):
+    has_id = 'Activiteits-ID' in df.columns
+    cats = sorted(df['Categorie'].unique())
+    pills = f'<button class="filter-pill active" onclick="filterLog(\'{yr}\', \'ALL\', this)">Alle</button>'
+    for c in cats:
+        pills += f'<button class="filter-pill" onclick="filterLog(\'{yr}\', \'{c}\', this)">{get_sport_style(c)[0]} {c}</button>'
+
     rows = ""
     for _, r in df.sort_values('Datum', ascending=False).iterrows():
-        km = f"{r['Afstand_km']:.1f}" if r['Afstand_km'] > 0 else "-"
-        rows += f"<tr><td>{r['Datum'].strftime('%d-%m')}</td><td>{get_sport_style(r['Categorie'])[0]}</td><td>{r['Naam']}</td><td align='right'><strong>{km}</strong></td></tr>"
-    return f'<div class="chart-box full-width" style="overflow-x:auto;"><table class="log-table" style="min-width:600px;"><thead><tr><th>Datum</th><th>Type</th><th>Naam activiteit</th><th align="right">km</th></tr></thead><tbody>{rows}</tbody></table></div>'
+        km_val = float(r['Afstand_km'])
+        km_str = fmt_dec(km_val, 1) if km_val > 0 else "-"
+        t_str = format_time(r['Beweegtijd_sec'])
+        hr_str = f"{fmt_int(r['Hartslag'])}" if pd.notna(r['Hartslag']) and r['Hartslag'] > 0 else "-"
+        nm_esc = esc(r['Naam'])
+        if has_id and pd.notna(r.get('Activiteits-ID')) and str(r['Activiteits-ID']).strip():
+            aid = esc(str(r['Activiteits-ID']).split('.')[0])
+            nm_html = f'<a href="https://www.strava.com/activities/{aid}" target="_blank" rel="noopener">{nm_esc}</a>'
+        else:
+            nm_html = nm_esc
+        rows += (
+            f'<tr data-cat="{r["Categorie"]}" data-name="{nm_esc.lower()}" data-km="{km_val:.2f}">'
+            f'<td class="col-date">{r["Datum"].strftime("%d-%m")}</td>'
+            f'<td class="col-type">{get_sport_style(r["Categorie"])[0]}</td>'
+            f'<td class="col-name">{nm_html}</td>'
+            f'<td class="col-num hide-sm">{t_str}</td>'
+            f'<td class="col-num hide-sm">{hr_str}</td>'
+            f'<td class="col-num"><strong>{km_str}</strong></td>'
+            f'</tr>'
+        )
+    return f"""<div class="panel log-panel">
+        <div class="log-controls">
+            <input type="search" class="log-search" placeholder="Zoek op naam (bv. Duvel, Zwift, spurtbommen)..." oninput="searchLog('{yr}', this.value)">
+            <div class="filter-row" id="filters-{yr}">{pills}</div>
+        </div>
+        <div class="table-wrap">
+            <table class="log-table" id="log-{yr}">
+                <thead><tr>
+                    <th>Datum</th><th>Type</th><th>Activiteit</th>
+                    <th class="col-num hide-sm">Tijd</th><th class="col-num hide-sm">HR</th><th class="col-num">km</th>
+                </tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+        </div>
+    </div>"""
+
 
 # --- MAIN ---
 def genereer_dashboard():
-    print("🚀 Start V78.0 (TOTAAL eerste tab, 25 steden, YTD Actieve Dagen, Legendes)...")
+    global _PLOTLY_LOADED
+    _PLOTLY_LOADED = False
+    now = get_now()
+    print(f"🚀 Genereren dashboard (datum: {now.strftime('%d-%m-%Y %H:%M')})...")
     try:
         df = pd.read_csv('activities.csv')
-        nm = {'Datum van activiteit':'Datum', 'Naam activiteit':'Naam', 'Activiteitstype':'Activiteitstype', 
-              'Beweegtijd':'Beweegtijd_sec', 'Afstand':'Afstand_km', 'Gemiddelde hartslag':'Hartslag', 
-              'Gemiddelde snelheid':'Gem_Snelheid', 'Uitrusting voor activiteit':'Gear', 
-              'Calorieën':'Calorieën', 'Hoogtemeters':'Hoogte'}
-        
-        df = df.rename(columns={k:v for k,v in nm.items() if k in df.columns})
-        
+        nm = {
+            'Datum van activiteit': 'Datum',
+            'Naam activiteit': 'Naam',
+            'Activiteitstype': 'Activiteitstype',
+            'Beweegtijd': 'Beweegtijd_sec',
+            'Afstand': 'Afstand_km',
+            'Gemiddelde hartslag': 'Hartslag',
+            'Gemiddelde snelheid': 'Gem_Snelheid',
+            'Gemiddeld wattage': 'Wattage',
+            'Uitrusting voor activiteit': 'Gear',
+            'Calorieën': 'Calorieën',
+            'Hoogtemeters': 'Hoogte',
+        }
+        df = df.rename(columns={k: v for k, v in nm.items() if k in df.columns})
+
         for c in ['Afstand_km', 'Beweegtijd_sec', 'Gem_Snelheid', 'Calorieën', 'Hoogte']:
-            if c in df.columns: 
+            if c in df.columns:
                 df[c] = pd.to_numeric(df[c].astype(str).str.replace(',', '.'), errors='coerce').fillna(0)
-        df['Hartslag'] = pd.to_numeric(df['Hartslag'], errors='coerce')
-        if 'Wattage' in df.columns: df['Wattage'] = pd.to_numeric(df['Wattage'], errors='coerce')
-        if 'Hoogte' not in df.columns: df['Hoogte'] = 0
-        
-        df['Datum'] = df['Datum'].apply(solve_dates); df = df.dropna(subset=['Datum'])
-        df['Categorie'] = df.apply(determine_category, axis=1); df['Jaar'] = df['Datum'].dt.year; df['Day'] = df['Datum'].dt.dayofyear
-        if df['Gem_Snelheid'].mean() < 10: df['Gem_Snelheid'] *= 3.6
-        
+            else:
+                df[c] = 0.0
+        df['Hartslag'] = pd.to_numeric(df['Hartslag'], errors='coerce') if 'Hartslag' in df.columns else np.nan
+        if 'Wattage' in df.columns:
+            df['Wattage'] = pd.to_numeric(df['Wattage'], errors='coerce')
+        if 'Gear' not in df.columns:
+            df['Gear'] = ''
+
+        df['Datum'] = df['Datum'].apply(solve_dates)
+        df = df.dropna(subset=['Datum'])
+        if df.empty:
+            raise ValueError("Geen geldige activiteiten met datum gevonden in activities.csv.")
+
+        df['Categorie'] = df.apply(determine_category, axis=1)
+        df['Jaar'] = df['Datum'].dt.year.astype(int)
+        df['Day'] = df['Datum'].dt.dayofyear.astype(int)
+
         years = sorted(df['Jaar'].unique(), reverse=True)
+        # Op 1 jan 2027 vóór je eerste rit valt de actieve tab netjes terug op 2026
+        default_year = now.year if now.year in years else years[0]
+
         nav = '<button class="nav-btn" onclick="openTab(event, \'v-Tot\')">TOTAAL</button>'
         sects = ""
-        
+
         for yr in years:
-            df_yr = df[df['Jaar'] == yr]; df_prev = df[df['Jaar'] == yr-1]
-            ytd = datetime.now().timetuple().tm_yday
-            df_prev_comp = df_prev[df_prev['Day'] <= ytd] if yr == datetime.now().year else df_prev
-            
-            streaks_html = generate_streaks_box(df) if yr == datetime.now().year else ""
-            goals_html = generate_bomb_countdowns(yr)
-            journey_html = generate_virtual_journey(df_yr) 
-            
-            cal_yr = df_yr['Calorieën'].sum() if 'Calorieën' in df_yr.columns else 0
-            cal_prev = df_prev_comp['Calorieën'].sum() if 'Calorieën' in df_prev_comp.columns and not df_prev_comp.empty else 0
-            bickys = int(cal_yr / BICKY_KCAL) if cal_yr > 0 else 0
-            bicky_html = f"<div style='font-size:11px; color:var(--gold); margin-top:6px; font-weight:700;'>🍔 Gelijk aan {bickys} Bicky's!</div>"
-            
+            df_yr = df[df['Jaar'] == yr]
+            df_prev = df[df['Jaar'] == yr - 1]
+            ytd = now.timetuple().tm_yday
+            is_cur_yr = (yr == now.year)
+            df_prev_comp = df_prev[df_prev['Day'] <= ytd] if is_cur_yr else df_prev
+
+            cal_yr = df_yr['Calorieën'].sum()
+            cal_prev = df_prev_comp['Calorieën'].sum() if not df_prev_comp.empty else 0
+            bickys = int(cal_yr // BICKY_KCAL) if cal_yr > 0 else 0
+            bicky_html = f"<div class='kpi-extra gold'>🍔 ± {fmt_int(bickys)} Bicky's</div>"
+
+            elev_yr = df_yr['Hoogte'].sum()
+            everests = elev_yr / EVEREST_M
+            elev_extra = f'<div class="kpi-extra cyan">🏔️ {fmt_dec(everests, 1)}× Mount Everest</div>' if elev_yr > 0 else ""
+
+            dist_yr = df_yr['Afstand_km'].sum()
+            days_in_yr = 366 if calendar.isleap(yr) else 365
+            dist_extra = ""
+            if is_cur_yr and ytd > 0:
+                proj = (dist_yr / ytd) * days_in_yr
+                dist_extra = f'<div class="kpi-extra pink">📈 Tempo: ~{fmt_int(proj)} km/jaar</div>'
+
             act_d_yr = len(df_yr['Datum'].dt.date.unique())
             act_d_prev = len(df_prev_comp['Datum'].dt.date.unique()) if not df_prev_comp.empty else 0
-            
-            # % van de actieve dagen berekend tot de *huidige dag van het jaar* (YTD) voor het huidige jaar
-            if yr == datetime.now().year:
-                days_passed = datetime.now().timetuple().tm_yday
-                pct_yr = (act_d_yr / days_passed) * 100 if days_passed > 0 else 0
-                extra_act = f"<div style='font-size:11px; color:var(--primary); margin-top:6px; font-weight:700;'>📅 {pct_yr:.1f}% van dit jaar tot nu actief!</div>"
+            if is_cur_yr:
+                pct_yr = (act_d_yr / ytd) * 100 if ytd > 0 else 0
+                extra_act = f'<div class="kpi-extra cyan">{fmt_dec(pct_yr, 1)}% van {yr} tot nu actief</div>'
             else:
-                days_in_yr = 366 if yr % 4 == 0 else 365
                 pct_yr = (act_d_yr / days_in_yr) * 100
-                extra_act = f"<div style='font-size:11px; color:var(--primary); margin-top:6px; font-weight:700;'>📅 {pct_yr:.1f}% v/h jaar actief!</div>"
-            
-            sects += f"""<div id="v-{yr}" class="tab-content" style="display:{"block" if yr == datetime.now().year else "none"}">
-                {journey_html}
+                extra_act = f'<div class="kpi-extra cyan">{fmt_dec(pct_yr, 1)}% van {yr} actief</div>'
+
+            streaks_html = generate_streaks_box(df, now) if yr == default_year else ""
+            goals_html = generate_goal_countdowns(yr, now)
+            strength_html = create_strength_freq_chart(df_yr)
+            hm_html = create_heatmap(df_yr)
+            analysis_row2 = f'<div class="chart-grid">{hm_html}{strength_html}</div>' if (hm_html or strength_html) else ""
+
+            sects += f"""<div id="v-{yr}" class="tab-content" style="display:{"block" if yr == default_year else "none"}">
+                {generate_virtual_journey(df_yr)}
                 <div class="kpi-grid">
-                    {generate_kpi("Sessies", len(df_yr), "👟", format_diff_html(len(df_yr), len(df_prev_comp)))}
-                    {generate_kpi("Afstand", f"{df_yr['Afstand_km'].sum():,.0f}", "📏", format_diff_html(df_yr['Afstand_km'].sum(), df_prev_comp['Afstand_km'].sum(), "km"), unit="km")}
-                    {generate_kpi("Hoogte", f"{df_yr['Hoogte'].sum():,.0f}", "🏔️", format_diff_html(df_yr['Hoogte'].sum(), df_prev_comp['Hoogte'].sum(), "m"), unit="m+")}
-                    {generate_kpi("Tijd", format_time(df_yr['Beweegtijd_sec'].sum()), "⏱️", format_diff_html(df_yr['Beweegtijd_sec'].sum()/3600, df_prev_comp['Beweegtijd_sec'].sum()/3600, "u"))}
-                    {generate_kpi("Energie", f"{cal_yr:,.0f}", "🔥", format_diff_html(cal_yr, cal_prev, "kcal"), unit="kcal", extra_html=bicky_html)}
-                    {generate_kpi("Actieve Dagen", act_d_yr, "📅", format_diff_html(act_d_yr, act_d_prev), extra_html=extra_act)}
+                    {generate_kpi("Sessies", fmt_int(len(df_yr)), "👟", format_diff_html(len(df_yr), len(df_prev_comp), "", 0))}
+                    {generate_kpi("Afstand", fmt_int(dist_yr), "📏", format_diff_html(dist_yr, df_prev_comp['Afstand_km'].sum(), "km", 1), unit="km", extra_html=dist_extra)}
+                    {generate_kpi("Hoogte", fmt_int(elev_yr), "⛰️", format_diff_html(elev_yr, df_prev_comp['Hoogte'].sum(), "m", 0), unit="m+", extra_html=elev_extra)}
+                    {generate_kpi("Tijd", format_time(df_yr['Beweegtijd_sec'].sum()), "⏱️", format_diff_html(df_yr['Beweegtijd_sec'].sum()/3600, df_prev_comp['Beweegtijd_sec'].sum()/3600, "u", 1))}
+                    {generate_kpi("Energie", fmt_int(cal_yr), "🔥", format_diff_html(cal_yr, cal_prev, "kcal", 0), unit="kcal", extra_html=bicky_html)}
+                    {generate_kpi("Actieve Dagen", fmt_int(act_d_yr), "📅", format_diff_html(act_d_yr, act_d_prev, "", 0), extra_html=extra_act)}
                 </div>
                 {streaks_html}
                 {goals_html}
-                {create_ytd_chart(df, yr)}
+                {generate_badges(df_yr)}
+                {create_ytd_chart(df, yr, now)}
+                {create_activity_calendar(df_yr, yr)}
                 <h3 class="sec-sub">Per Sport</h3>{generate_sport_cards(df_yr, df_prev_comp)}
                 <h3 class="sec-sub">Materiaal {yr}</h3>{generate_yearly_gear(df_yr, df)}
                 <h3 class="sec-sub">Maandelijkse Voortgang</h3>{create_monthly_charts(df_yr, df_prev, yr)}
                 <h3 class="sec-sub">Diepte-analyse</h3>
                 <div class="chart-grid">{create_scatter_plot(df_yr)}{create_zone_pie(df_yr)}</div>
-                <div class="chart-grid">{create_heatmap(df_yr)}{create_strength_freq_chart(df_yr)}</div>
-                <div class="chart-box full-width" style="margin-top:12px;">{create_season_radar(df_yr)}</div>
+                {analysis_row2}
+                {create_season_radar(df_yr)}
                 <h3 class="sec-sub">Records {yr}</h3>{generate_hall_of_fame(df_yr)}
-                <h3 class="sec-sub">Logboek</h3>{generate_logbook(df_yr)}
+                <h3 class="sec-sub">Logboek</h3>{generate_logbook(df_yr, yr)}
             </div>"""
-            nav += f'<button class="nav-btn {"active" if yr == datetime.now().year else ""}" onclick="openTab(event, \'v-{yr}\')">{yr}</button>'
-            
-        # --- GENERATE TOTAAL TAB ---
-        cal_tot = df['Calorieën'].sum() if 'Calorieën' in df.columns else 0
-        bickys_tot = int(cal_tot / BICKY_KCAL) if cal_tot > 0 else 0
-        bicky_html_tot = f"<div style='font-size:11px; color:var(--gold); margin-top:6px; font-weight:700;'>🍔 Gelijk aan {bickys_tot} Bicky's!</div>"
-        act_d_tot = len(df['Datum'].dt.date.unique())
-        
-        sects += f"""<div id="v-Tot" class="tab-content" style="display:none">
-            <h2 class="sec-title" style="color:var(--text); text-align:center; font-size:32px; margin-bottom:20px;">🌟 ALL-TIME STATS 🌟</h2>
-            <div class="kpi-grid" style="margin-bottom:30px;">
-                {generate_kpi("Totaal Sessies", len(df), "👟", "")}
-                {generate_kpi("Totaal Afstand", f"{df['Afstand_km'].sum():,.0f}", "📏", "", unit="km")}
-                {generate_kpi("Totaal Hoogte", f"{df['Hoogte'].sum():,.0f}", "🏔️", "", unit="m+")}
-                {generate_kpi("Totaal Tijd", format_time(df['Beweegtijd_sec'].sum()), "⏱️", "")}
-                {generate_kpi("Totaal Energie", f"{cal_tot:,.0f}", "🔥", "", unit="kcal", extra_html=bicky_html_tot)}
-                {generate_kpi("Totaal Dagen Actief", act_d_tot, "📅", "")}
-            </div>
-            
-            <h3 class="sec-sub">All-Time Per Sport</h3>
-            {generate_sport_cards(df, None)}
-            
-            <h3 class="sec-sub">Lange Termijn Evolutie</h3>
-            {create_all_time_charts(df)}
-            
-            <h3 class="sec-sub">All-Time Garage</h3>
-            {generate_yearly_gear(df, df, True)}
-            
-            <h3 class="sec-sub">All-Time Hall of Fame</h3>
-            {generate_hall_of_fame(df)}
-        </div>"""
-        
-        html = f"""<!DOCTYPE html><html><head><meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>⚡ Sportoverzicht</title>
-        
-        <link rel="manifest" href="manifest.json">
-        <link rel="icon" type="image/png" href="icon.png">
-        <link rel="apple-touch-icon" href="icon.png">
-        <meta name="theme-color" content="#0b0914">
-        <meta name="apple-mobile-web-app-capable" content="yes">
-        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-        
-        <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-        <style>
-        :root{{--primary:#00e5ff;--bg:#0b0914;--card:#1e1b4b;--text:#f8fafc;--text_light:#94a3b8;--gold:#facc15;}}
-        * {{ box-sizing: border-box; }}
-        body{{font-family:'Poppins',sans-serif;background:var(--bg);color:var(--text);margin:0;padding:20px 0;}}
-        .container{{width:96%; max-width:1400px; margin:0 auto;}}
-        
-        .header{{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;}}
-        .lock-btn{{background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);padding:6px 12px;border-radius:20px;cursor:pointer; font-family:'Poppins',sans-serif; color:white;}}
-        
-        .nav{{display:flex;gap:8px;overflow-x:auto;padding:10px 0;scrollbar-width:none;position:sticky;top:0;z-index:100;background:var(--bg);}}
-        .nav-btn{{font-family:inherit;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);padding:8px 16px;border-radius:20px;font-size:13px;font-weight:600;cursor:pointer; color:var(--text_light); transition:0.2s; flex-shrink: 0;}}
-        .nav-btn.active{{background:linear-gradient(45deg, #ff007f, #00e5ff);color:white; border:none; box-shadow:0 4px 15px rgba(0,229,255,0.2);}}
-        
-        .kpi-grid, .sport-grid, .hof-grid, .chart-grid {{display:grid; gap:12px; margin-bottom:20px; width: 100%;}}
-        .kpi-grid{{grid-template-columns:repeat(2, 1fr);}} 
-        @media(min-width:768px){{.kpi-grid{{grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));}}}}
-        .sport-grid, .hof-grid{{grid-template-columns:repeat(auto-fit,minmax(280px,1fr));}}
-        .chart-grid{{grid-template-columns:repeat(auto-fit,minmax(280px,1fr));}}
-        
-        .kpi-card, .sport-card, .hof-card, .chart-box, .streaks-section {{
-            background:linear-gradient(145deg, #1e1b4b, #151236); 
-            padding:15px; 
-            border-radius:16px; 
-            border:1px solid rgba(255,255,255,0.05); 
-            box-shadow:0 4px 10px rgba(0,0,0,0.3);
-            width: 100%;
-        }}
-        .chart-box, .chart-grid {{ max-width: 100%; overflow-x: hidden; }}
-        .chart-box.full-width {{ margin-bottom: 25px; width: 100%; }}
-        .streaks-section {{ margin-bottom: 25px; width: 100%; }}
-        
-        .sec-title {{font-size:22px;font-weight:800;letter-spacing:-0.5px;margin:0 0 15px 0;color:var(--text)}}
-        .sec-sub{{font-size:13px;text-transform:uppercase;letter-spacing:1px;margin:35px 0 10px 0;border-bottom:2px solid rgba(255,255,255,0.05);padding-bottom:5px;color:var(--primary);font-weight:800; display:inline-block;}}
-        .sec-lbl{{font-size:10px;text-transform:uppercase;color:var(--text_light);font-weight:700;margin-top:5px;}}
-        .box-title{{font-size:11px;color:var(--text_light);text-transform:uppercase;margin-bottom:12px;letter-spacing:0.5px;font-weight:700}}
-        
-        .stat-row{{display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px; color:var(--text_light); font-weight:500; align-items:center;}}
-        .stat-row strong{{color:var(--text); font-weight:700}}
-        .val-group{{display:flex;gap:8px;align-items:center}}
-        
-        .log-table{{width:100%;border-collapse:collapse;font-size:12px;}} .log-table th{{text-align:left;padding:12px 10px;border-bottom:1px solid rgba(255,255,255,0.05);color:var(--text_light);font-weight:700;}} .log-table td{{padding:12px 10px;border-bottom:1px solid rgba(255,255,255,0.02);font-weight:500; color:var(--text);}}
-        .streak-row{{display:flex;justify-content:space-between;font-size:14px;font-weight:700;color:var(--text); margin-bottom:4px;}}
-        .streak-sub{{font-size:11px;color:var(--text_light);}}
-        .icon-circle{{width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;margin-bottom:10px;}}
-        
-        @keyframes blink {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0; }} }}
-        </style></head><body><div class="container">
-        <div class="header"><h1 style="font-size:28px;font-weight:800;letter-spacing:-1px;margin:0; background: -webkit-linear-gradient(45deg, #ff007f, #00e5ff); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">⚡ Sportoverzicht</h1><button class="lock-btn" onclick="unlock()">❤️ 🔒</button></div>
-        <div class="nav">{nav}</div>{sects}</div>
-        <script>
-        function openTab(e,n){{
-            document.querySelectorAll('.tab-content').forEach(x=>x.style.display='none');
-            document.querySelectorAll('.nav-btn').forEach(x=>x.classList.remove('active'));
-            document.getElementById(n).style.display='block';
-            e.currentTarget.classList.add('active');
-            window.scrollTo({{top:0, behavior:'smooth'}});
-            setTimeout(() => {{ window.dispatchEvent(new Event('resize')); }}, 50);
-        }}
-        function unlock(){{
-            if(prompt("Wachtwoord:")==='Nala'){{
-                document.querySelectorAll('.secure-hr').forEach(e => {{
-                    e.innerHTML = '❤️ ' + e.getAttribute('data-hr');
-                }});
-                document.querySelector('.lock-btn').style.display='none';
-            }}
-        }}
-        </script></body></html>"""
-        
-        with open('dashboard.html', 'w', encoding='utf-8') as f: f.write(html)
-        print("✅ Dashboard (V78.0) klaar: Jouw reis en ALL-TIME tab zijn helemaal up-to-date gezet!")
-    except Exception as e: print(f"❌ Fout: {e}")
+            nav += f'<button class="nav-btn {"active" if yr == default_year else ""}" onclick="openTab(event, \'v-{yr}\')">{yr}</button>'
 
-if __name__ == "__main__": genereer_dashboard()
+        # --- TOTAAL TAB ---
+        cal_tot = df['Calorieën'].sum()
+        bickys_tot = int(cal_tot // BICKY_KCAL) if cal_tot > 0 else 0
+        elev_tot = df['Hoogte'].sum()
+        act_d_tot = len(df['Datum'].dt.date.unique())
+        bicky_html_tot = f"<div class='kpi-extra gold'>🍔 ± {fmt_int(bickys_tot)} Bicky's</div>"
+        elev_html_tot = f"<div class='kpi-extra cyan'>🏔️ {fmt_dec(elev_tot / EVEREST_M, 1)}× Mount Everest</div>" if elev_tot > 0 else ""
+
+        sects += f"""<div id="v-Tot" class="tab-content" style="display:none">
+            <h2 class="sec-title">All-Time Overzicht</h2>
+            <div class="kpi-grid">
+                {generate_kpi("Totaal Sessies", fmt_int(len(df)), "👟", "")}
+                {generate_kpi("Totaal Afstand", fmt_int(df['Afstand_km'].sum()), "📏", "", unit="km")}
+                {generate_kpi("Totaal Hoogte", fmt_int(elev_tot), "⛰️", "", unit="m+", extra_html=elev_html_tot)}
+                {generate_kpi("Totaal Tijd", format_time(df['Beweegtijd_sec'].sum()), "⏱️", "")}
+                {generate_kpi("Totaal Energie", fmt_int(cal_tot), "🔥", "", unit="kcal", extra_html=bicky_html_tot)}
+                {generate_kpi("Actieve Dagen", fmt_int(act_d_tot), "📅", "")}
+            </div>
+            <h3 class="sec-sub">All-Time Per Sport</h3>{generate_sport_cards(df, None)}
+            <h3 class="sec-sub">Lange Termijn Evolutie</h3>{create_all_time_charts(df)}
+            <h3 class="sec-sub">All-Time Materiaal</h3>{generate_yearly_gear(df, df, True)}
+            <h3 class="sec-sub">All-Time Records</h3>{generate_hall_of_fame(df)}
+        </div>"""
+
+        updated_lbl = now.strftime("%d-%m-%Y %H:%M")
+        html = f"""<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Persoonlijk sportoverzicht per jaar en all-time">
+<title>Sportoverzicht</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/jpeg" href="1768922516256~2.jpg">
+<link rel="apple-touch-icon" href="1768922516256~2.jpg">
+<meta name="theme-color" content="#0e0819">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root {{
+  --primary: {COLORS['primary']};
+  --pink: {COLORS['pink']};
+  --amber: {COLORS['amber']};
+  --mint: {COLORS['mint']};
+  --violet: {COLORS['violet']};
+  --coral: {COLORS['coral']};
+  --bg: {COLORS['bg']};
+  --surface: rgba(24, 15, 42, 0.74);
+  --surface-strong: rgba(31, 18, 54, 0.90);
+  --border: rgba(255, 130, 198, 0.16);
+  --text: {COLORS['text']};
+  --text-light: {COLORS['text_light']};
+  --sunset-grad: linear-gradient(135deg, #ff9f43 0%, #ff4d8d 52%, #a855f7 100%);
+  --horizon-grad: linear-gradient(90deg, #ff9f43 0%, #ff4d8d 38%, #a855f7 70%, #2de2e6 100%);
+}}
+* {{ box-sizing: border-box; }}
+html, body {{ margin: 0; padding: 0; }}
+body {{
+  font-family: 'Poppins', system-ui, sans-serif;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 80% 55% at 8% -5%, rgba(255, 77, 141, 0.24), transparent 58%),
+    radial-gradient(ellipse 65% 45% at 96% 4%, rgba(255, 159, 67, 0.20), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 50% 100%, rgba(45, 226, 230, 0.11), transparent 60%),
+    linear-gradient(180deg, #140a24 0%, #0e0819 42%, #0a0613 100%);
+  background-attachment: fixed;
+  color: var(--text);
+  padding: 18px 0 48px;
+  min-height: 100vh;
+}}
+.container {{ width: 95%; max-width: 1400px; margin: 0 auto; }}
+.hero-header {{
+  display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap;
+  padding: 18px 20px 16px; border-radius: 20px;
+  background: linear-gradient(135deg, rgba(255, 77, 141, 0.14), rgba(255, 159, 67, 0.08) 45%, rgba(45, 226, 230, 0.08));
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  position: relative; overflow: hidden; margin-bottom: 14px;
+}}
+.hero-header::after {{
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+  background: var(--horizon-grad);
+}}
+.hero-title {{
+  font-family: 'Barlow Condensed', 'Poppins', sans-serif;
+  font-size: clamp(32px, 5vw, 46px); font-weight: 800; letter-spacing: 0.5px; margin: 0; line-height: 1;
+  background: linear-gradient(95deg, #ffb347 0%, #ff4d8d 52%, #2de2e6 100%);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+}}
+.hero-sub {{ margin: 6px 0 0; font-size: 12px; color: var(--text-light); }}
+.hero-meta {{ font-size: 11px; color: var(--text-light); padding: 5px 12px; border-radius: 999px; background: rgba(14,8,25,0.55); border: 1px solid rgba(255,255,255,0.08); }}
+.nav {{
+  display: flex; gap: 8px; overflow-x: auto; padding: 10px 4px; margin-bottom: 18px;
+  scrollbar-width: none; position: sticky; top: 0; z-index: 100;
+  background: rgba(14, 8, 25, 0.80); backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(255, 130, 198, 0.12);
+}}
+.nav::-webkit-scrollbar {{ display: none; }}
+.nav-btn {{
+  font-family: inherit; background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.10); padding: 8px 18px; border-radius: 999px;
+  font-size: 13px; font-weight: 600; cursor: pointer; color: var(--text-light);
+  transition: transform 0.18s ease, box-shadow 0.2s ease, background 0.2s ease; flex-shrink: 0;
+}}
+.nav-btn:hover {{ color: var(--text); border-color: rgba(255, 77, 141, 0.45); }}
+.nav-btn.active {{
+  background: var(--sunset-grad); color: #fff; border-color: transparent;
+  box-shadow: 0 6px 20px rgba(255, 77, 141, 0.38);
+}}
+.tab-content {{ animation: fadeIn 0.25s ease; }}
+@keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(4px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+@keyframes blink {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.35; }} }}
+.blink {{ animation: blink 1.1s infinite; }}
+
+.kpi-grid, .sport-grid, .hof-grid, .chart-grid {{ display: grid; gap: 14px; margin-bottom: 18px; width: 100%; }}
+.kpi-grid {{ grid-template-columns: repeat(2, 1fr); }}
+@media(min-width: 768px) {{ .kpi-grid {{ grid-template-columns: repeat(3, 1fr); }} }}
+@media(min-width: 1180px) {{ .kpi-grid {{ grid-template-columns: repeat(6, 1fr); }} }}
+.gear-grid {{ grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)) !important; }}
+.sport-grid, .hof-grid {{ grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }}
+.chart-grid {{ grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }}
+
+.kpi-card, .sport-card, .hof-card, .chart-box, .panel {{
+  background: var(--surface); backdrop-filter: blur(14px);
+  padding: 16px; border-radius: 18px; border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  width: 100%; position: relative; overflow: hidden;
+  transition: transform 0.18s ease, border-color 0.2s ease;
+}}
+.kpi-card:hover, .sport-card:hover, .hof-card:hover {{ transform: translateY(-2px); border-color: rgba(255, 130, 198, 0.36); }}
+.kpi-card::before {{
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: var(--horizon-grad); opacity: 0.72;
+}}
+.sport-card::before, .hof-card::before {{
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: var(--card-accent, var(--primary)); opacity: 0.9;
+}}
+.chart-box, .chart-grid {{ max-width: 100%; overflow-x: hidden; }}
+.chart-box.full-width, .panel {{ margin-bottom: 18px; }}
+
+.kpi-top {{ display: flex; justify-content: space-between; align-items: center; }}
+.kpi-lbl {{ font-size: 11px; color: var(--text-light); font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; }}
+.kpi-icon {{ font-size: 18px; }}
+.kpi-val {{
+  font-family: 'Barlow Condensed', 'Poppins', sans-serif;
+  font-size: 32px; font-weight: 800; color: var(--text); margin: 8px 0 4px;
+  line-height: 1.05; font-variant-numeric: tabular-nums;
+}}
+.kpi-unit {{ font-family: 'Poppins', sans-serif; font-size: 13px; color: var(--text-light); font-weight: 600; }}
+.kpi-extra {{ font-size: 11px; margin-top: 6px; font-weight: 600; }}
+.kpi-extra.gold {{ color: var(--amber); }}
+.kpi-extra.cyan {{ color: var(--primary); }}
+.kpi-extra.pink {{ color: #ff8fb8; }}
+.diff {{ font-size: 11.5px; font-weight: 700; font-family: ui-monospace, monospace; }}
+.diff-up {{ color: var(--mint); }}
+.diff-down {{ color: var(--coral); }}
+.diff-flat {{ color: #8c82a8; }}
+
+.sec-title {{
+  font-family: 'Barlow Condensed', 'Poppins', sans-serif;
+  font-size: 36px; font-weight: 800; text-align: center; margin: 4px 0 18px;
+  background: var(--horizon-grad); -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+}}
+.sec-sub {{
+  font-family: 'Barlow Condensed', 'Poppins', sans-serif;
+  font-size: 20px; text-transform: uppercase; letter-spacing: 1px; margin: 28px 0 12px;
+  color: var(--text); font-weight: 800; display: inline-flex; align-items: center; gap: 8px;
+  border-bottom: 2px solid rgba(255, 77, 141, 0.55); padding-bottom: 4px;
+}}
+.sec-lbl {{ font-size: 10px; text-transform: uppercase; color: var(--text-light); font-weight: 700; margin: 10px 0 6px; letter-spacing: 0.6px; }}
+.box-title {{ font-size: 11px; color: var(--text-light); text-transform: uppercase; letter-spacing: 0.9px; font-weight: 700; margin: 0 0 12px; }}
+.accent-cyan {{ color: var(--primary); }} .accent-pink {{ color: var(--pink); }}
+.accent-amber {{ color: var(--amber); }} .accent-mint {{ color: var(--mint); }}
+.muted {{ color: var(--text-light); }} .fw-700 {{ font-weight: 700; }} .fw-800 {{ font-weight: 800; }}
+.muted-note {{ font-size: 12px; color: var(--text-light); margin: 0; }}
+
+.journey-panel {{ background: linear-gradient(145deg, rgba(38, 19, 64, 0.85), rgba(17, 10, 32, 0.88)); }}
+.journey-head {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }}
+.journey-note {{ font-size: 10.5px; color: var(--text-light); }}
+.journey-passed {{ font-size: 11.5px; color: var(--text-light); margin-bottom: 12px; line-height: 1.55; }}
+.journey-labels {{ display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; margin-bottom: 8px; }}
+.journey-track {{ height: 12px; background: rgba(255,255,255,0.07); border-radius: 999px; position: relative; }}
+.journey-fill {{ position: absolute; left: 0; top: 0; height: 100%; background: var(--horizon-grad); border-radius: 999px; box-shadow: 0 0 14px rgba(255, 77, 141, 0.45); }}
+.journey-dot {{ position: absolute; top: 50%; width: 16px; height: 16px; transform: translate(-50%, -50%); border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px var(--pink), 0 0 16px var(--primary); }}
+.journey-sub {{ text-align: center; font-size: 11.5px; color: var(--text-light); margin-top: 10px; }}
+
+.streaks-container {{ display: flex; gap: 24px; flex-wrap: wrap; }}
+.streak-block {{ flex: 1; min-width: 220px; padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); }}
+.streak-row {{ display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 4px; color: var(--text-light); }}
+.streak-row strong {{ color: var(--text); }}
+.streak-sub {{ font-size: 11px; color: var(--text-light); margin-top: 4px; }}
+
+.badge-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }}
+.badge-pill {{ display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.07); }}
+.badge-pill > span {{ font-size: 20px; }}
+.badge-lbl {{ font-size: 10.5px; color: var(--text-light); }}
+.badge-pill strong {{ font-size: 13.5px; color: var(--text); }}
+
+.goal-list {{ display: flex; flex-direction: column; gap: 10px; }}
+.goal-item {{ background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.06); padding: 12px 14px; border-radius: 12px; }}
+.goal-top {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; }}
+.goal-left {{ display: flex; align-items: center; gap: 10px; }}
+.goal-icon {{ font-size: 20px; }}
+.goal-date {{ font-size: 11px; color: var(--text-light); }}
+.goal-track {{ margin-top: 10px; height: 6px; background: rgba(255,255,255,0.07); border-radius: 999px; overflow: hidden; }}
+.goal-fill {{ height: 100%; background: var(--sunset-grad); border-radius: 999px; }}
+
+.sport-header {{ display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }}
+.icon-circle {{ width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; border: 1px solid; font-size: 17px; }}
+.stat-row {{ display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; margin-bottom: 6px; color: var(--text-light); }}
+.stat-row strong {{ color: var(--text); }}
+.val-group {{ display: flex; gap: 8px; align-items: center; }}
+
+.gear-card {{ display: flex; flex-direction: column; gap: 10px; }}
+.gear-head {{ display: flex; align-items: center; gap: 8px; font-size: 14px; }}
+.gear-main {{ background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.06); padding: 10px 12px; border-radius: 10px; }}
+.gear-lbl {{ font-size: 10px; text-transform: uppercase; color: var(--text-light); font-weight: 700; margin-bottom: 4px; letter-spacing: 0.5px; }}
+.gear-vals {{ display: flex; justify-content: space-between; align-items: baseline; }}
+.gear-km {{ font-family: 'Barlow Condensed', 'Poppins', sans-serif; font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }}
+.gear-hr {{ font-size: 12px; color: var(--text-light); font-weight: 600; }}
+.gear-sub {{ display: flex; justify-content: space-between; font-size: 11px; color: var(--text-light); }}
+.wear-wrap {{ margin-top: 2px; }}
+.wear-top {{ display: flex; justify-content: space-between; font-size: 10px; color: var(--text-light); margin-bottom: 4px; }}
+.wear-track {{ height: 5px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; }}
+.wear-fill {{ height: 100%; border-radius: 999px; }}
+
+.hof-header {{ font-family: 'Barlow Condensed', 'Poppins', sans-serif; font-size: 22px; font-weight: 800; display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }}
+.top3-item {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05); }}
+.top3-item:last-child {{ border-bottom: none; }}
+.top3-val {{ font-weight: 700; font-size: 13px; color: var(--text); }}
+.top3-name {{ font-size: 11px; color: var(--text-light); }}
+.top3-name a, .col-name a {{ color: inherit; text-decoration: none; border-bottom: 1px dotted rgba(45,226,230,0.45); }}
+.top3-name a:hover, .col-name a:hover {{ color: var(--primary); }}
+.date-pill {{ font-size: 10.5px; color: var(--text-light); background: rgba(255,255,255,0.06); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }}
+
+.log-controls {{ display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }}
+.log-search {{
+  width: 100%; padding: 10px 14px; border-radius: 12px; font-family: inherit; font-size: 13px;
+  color: var(--text); background: rgba(0,0,0,0.28); border: 1px solid rgba(255,130,198,0.22); outline: none;
+}}
+.log-search:focus {{ border-color: var(--primary); box-shadow: 0 0 0 2px rgba(45,226,230,0.2); }}
+.filter-row {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+.filter-pill {{
+  font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  padding: 5px 12px; border-radius: 999px; color: var(--text-light);
+  background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.09);
+}}
+.filter-pill.active {{ background: rgba(45,226,230,0.18); color: var(--primary); border-color: rgba(45,226,230,0.5); }}
+.table-wrap {{ overflow-x: auto; }}
+.log-table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+.log-table th {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(255,130,198,0.18); color: var(--text-light); font-weight: 700; font-size: 11px; text-transform: uppercase; }}
+.log-table td {{ padding: 9px 8px; border-bottom: 1px solid rgba(255,255,255,0.04); color: var(--text); }}
+.log-table tbody tr:hover {{ background: rgba(255,77,141,0.06); }}
+.col-date {{ white-space: nowrap; color: var(--text-light); }}
+.col-type {{ width: 40px; text-align: center; }}
+.col-num {{ text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+@media(max-width: 600px) {{ .hide-sm {{ display: none; }} }}
+</style>
+</head>
+<body>
+<div class="container">
+  <header class="hero-header">
+    <div>
+      <h1 class="hero-title">Sportoverzicht</h1>
+      <p class="hero-sub">Jaaroverzicht en all-time statistieken van alle activiteiten</p>
+    </div>
+    <span class="hero-meta">Bijgewerkt: {updated_lbl}</span>
+  </header>
+  <nav class="nav">{nav}</nav>
+  {sects}
+</div>
+<script>
+const logState = {{}};
+function openTab(e, id) {{
+  document.querySelectorAll('.tab-content').forEach(el => el.style.display = 'none');
+  document.querySelectorAll('.nav-btn').forEach(el => el.classList.remove('active'));
+  const target = document.getElementById(id);
+  target.style.display = 'block';
+  e.currentTarget.classList.add('active');
+  window.scrollTo({{ top: 0, behavior: 'smooth' }});
+  setTimeout(() => {{
+    if (window.Plotly) {{
+      target.querySelectorAll('.plotly-graph-div').forEach(plot => Plotly.Plots.resize(plot));
+    }}
+  }}, 60);
+}}
+function applyLogFilter(yr) {{
+  const st = logState[yr] || {{ cat: 'ALL', q: '' }};
+  document.querySelectorAll('#log-' + yr + ' tbody tr').forEach(tr => {{
+    const matchCat = st.cat === 'ALL' || tr.dataset.cat === st.cat;
+    const matchQ = !st.q || tr.dataset.name.includes(st.q);
+    tr.style.display = (matchCat && matchQ) ? '' : 'none';
+  }});
+}}
+function filterLog(yr, cat, btn) {{
+  logState[yr] = Object.assign({{ q: '' }}, logState[yr], {{ cat }});
+  document.querySelectorAll('#filters-' + yr + ' .filter-pill').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  applyLogFilter(yr);
+}}
+function searchLog(yr, val) {{
+  logState[yr] = Object.assign({{ cat: 'ALL' }}, logState[yr], {{ q: val.trim().toLowerCase() }});
+  applyLogFilter(yr);
+}}
+</script>
+</body>
+</html>"""
+
+        with open('dashboard.html', 'w', encoding='utf-8') as f:
+            f.write(html)
+        print(f"✅ Dashboard klaar! Actieve tab: {default_year}")
+    except Exception as e:
+        print(f"❌ Fout: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    genereer_dashboard()
