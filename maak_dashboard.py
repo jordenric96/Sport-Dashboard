@@ -1,5 +1,6 @@
 import calendar
 import html as html_lib
+import os
 import re
 import warnings
 from datetime import datetime, timedelta
@@ -36,26 +37,23 @@ BICKY_KCAL = 550          # ~kcal in een Bicky Cheese
 EVEREST_M = 8849          # hoogtemeters van zeeniveau tot top
 SHOE_WEAR_KM = 700        # richtwaarde vervanging loopschoenen (km)
 
-# Optionele jaardoelen in km (zet op None om uit te schakelen)
-YEAR_GOALS_KM = {
-    2026: 4500,
-    2027: 5000,
+# Pad naar je aparte doelenbestand OF een gepubliceerde Google Sheets CSV-URL
+GOALS_SOURCE = "doelen.csv"
+
+GOAL_ICONS = {
+    'fietsen': '🚴',
+    'zwift': '👾',
+    'lopen': '🏃',
+    'hardlopen': '🏃',
+    'wandelen': '🚶',
+    'zwemmen': '🏊',
+    'padel': '🎾',
+    'kracht': '🏋️',
+    'krachttraining': '🏋️',
 }
 
-# Doelen & evenementen per jaar (voorkomt dat 2026-datums stilzwijgend naar 2027 worden gekopieerd)
-GOALS_BY_YEAR = {
-    2026: [
-        {"date": "03-28", "type": "Fietsen", "name": "Pajotse Parel"},
-        {"date": "05-01", "type": "Fietsen", "name": "Duvel on tour"},
-        {"date": "06-06", "type": "Fietsen", "name": "Rit Gooik + BBQ"},
-        {"date": "07-11", "type": "Fietsen", "name": "Vlaamse Ardennen"},
-        {"date": "08-08", "type": "Fietsen", "name": "Roubaix"},
-    ],
-    2027: [
-        # Voeg hier je evenementen voor 2027 toe, bv.:
-        # {"date": "03-27", "type": "Fietsen", "name": "Pajotse Parel"},
-    ],
-}
+YEAR_GOALS_KM = {}
+GOALS_BY_YEAR = {}
 
 # --- KLEURPALET: TROPISCHE ZONSONDERGANG (DONKER) ---
 COLORS = {
@@ -103,6 +101,94 @@ PLOTLY_FONT = dict(color=COLORS['text_light'], family='Poppins, sans-serif')
 PLOTLY_GRID = 'rgba(255, 180, 220, 0.08)'
 
 
+# --- DOELEN INLADEN UIT DOELEN.CSV (OF GOOGLE SHEETS CSV-URL) ---
+def parse_goal_month_day(raw_date, fallback_year):
+    """Accepteert DD-MM, DD/MM, DD-MM-YYYY of YYYY-MM-DD."""
+    s = str(raw_date).strip().replace('/', '-')
+    if not s or s.lower() == 'nan':
+        return None
+    parts = s.split('-')
+    try:
+        if len(parts) == 3 and len(parts[0]) == 4:
+            y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
+        elif len(parts) == 3:
+            d, m, y = int(parts[0]), int(parts[1]), int(parts[2])
+        elif len(parts) == 2:
+            d, m, y = int(parts[0]), int(parts[1]), int(fallback_year)
+        else:
+            return None
+        datetime(y, m, d)  # controleert of de datum echt bestaat
+        return (m, d)
+    except ValueError:
+        return None
+
+
+def load_goals(source=GOALS_SOURCE):
+    """Leest jaardoelen en evenementen uit doelen.csv of een CSV-URL."""
+    year_goals_km = {}
+    goals_by_year = {}
+
+    is_url = str(source).startswith(("http://", "https://"))
+    if not is_url and not os.path.exists(source):
+        print(f"ℹ️ {source} niet gevonden — geen doelen geladen.")
+        return year_goals_km, goals_by_year
+
+    try:
+        # sep=None herkent automatisch ';' en ','; utf-8-sig verwerkt Excel-BOM
+        df_g = pd.read_csv(source, sep=None, engine='python', encoding='utf-8-sig', dtype=str)
+        df_g.columns = [c.strip().lower() for c in df_g.columns]
+    except Exception as e:
+        print(f"⚠️ Kon doelen niet laden uit {source}: {e}")
+        return year_goals_km, goals_by_year
+
+    for idx, row in df_g.iterrows():
+        raw_yr = str(row.get('jaar', '')).strip()
+        if not raw_yr or raw_yr.lower() == 'nan':
+            continue
+        try:
+            yr = int(float(raw_yr))
+        except ValueError:
+            print(f"⚠️ Rij {idx + 2} overgeslagen: ongeldig jaar '{raw_yr}'")
+            continue
+
+        g_type = str(row.get('type', '')).strip()
+        g_type_low = '' if g_type.lower() == 'nan' else g_type.lower()
+        name = str(row.get('naam', '')).strip()
+        if name.lower() == 'nan':
+            name = ''
+
+        raw_km = str(row.get('km_doel', '')).strip().replace(',', '.')
+        km_val = None
+        if raw_km and raw_km.lower() != 'nan':
+            try:
+                km_val = float(raw_km)
+            except ValueError:
+                print(f"⚠️ Rij {idx + 2}: ongeldig km_doel '{raw_km}'")
+
+        if g_type_low == 'jaardoel':
+            if km_val and km_val > 0:
+                year_goals_km[yr] = km_val
+            continue
+
+        md = parse_goal_month_day(row.get('datum', ''), yr)
+        if not md:
+            print(f"⚠️ Rij {idx + 2} overgeslagen: ongeldige datum '{row.get('datum', '')}'")
+            continue
+
+        m, d = md
+        goals_by_year.setdefault(yr, []).append({
+            "date": f"{m:02d}-{d:02d}",
+            "type": g_type or "Overig",
+            "name": name or "Doel",
+            "km": km_val,
+        })
+
+    for yr in goals_by_year:
+        goals_by_year[yr].sort(key=lambda g: g["date"])
+
+    return year_goals_km, goals_by_year
+
+
 def get_plotly_head_tags():
     """Haalt exact één keer de juiste Plotly CDN-tag op voor in <head>."""
     dummy = go.Figure().to_html(full_html=False, include_plotlyjs='cdn')
@@ -112,7 +198,6 @@ def get_plotly_head_tags():
         parts = [config_m.group(0)] if config_m else []
         parts.append(cdn_m.group(0))
         return "\n".join(parts)
-    # Fallback als de CDN-tag niet kon worden geëxtraheerd
     from plotly.offline import get_plotlyjs
     return f"<script>{get_plotlyjs()}</script>"
 
@@ -286,7 +371,7 @@ def create_ytd_chart(df, focus_year, now):
     if goal_km:
         max_d = 366 if calendar.isleap(int(focus_year)) else 365
         fig.add_trace(go.Scatter(
-            x=[1, max_d], y=[0, goal_km],
+            x=[1, max_d], y=[0, float(goal_km)],
             mode='lines', name=f"Doel {fmt_int(goal_km)} km",
             line=dict(color='rgba(255, 179, 71, 0.55)', width=2, dash='dash'),
             hovertemplate="Doeltempo<br>Dag %{x}: %{y:,.0f} km<extra></extra>",
@@ -716,7 +801,7 @@ def generate_goal_countdowns(year, now):
     if not goals:
         return f"""<div class="panel">
             <h3 class="box-title accent-amber">Doelen &amp; Evenementen {year}</h3>
-            <p class="muted-note">Nog geen evenementen ingesteld voor {year}. Voeg ze toe in <code>GOALS_BY_YEAR[{year}]</code> in <code>maak_dashboard.py</code>.</p>
+            <p class="muted-note">Nog geen evenementen ingesteld voor {year}. Voeg een rij toe in <code>doelen.csv</code>.</p>
         </div>"""
 
     today = now.date()
@@ -726,7 +811,13 @@ def generate_goal_countdowns(year, now):
         month, day = map(int, g['date'].split('-'))
         target_date = datetime(year, month, day).date()
         days_left = (target_date - today).days
-        icon = '🚴' if g['type'].lower() == 'fietsen' else '🏃'
+        icon = GOAL_ICONS.get(g['type'].lower(), '🎯')
+
+        meta = f"{day:02d}-{month:02d}"
+        if g.get('km'):
+            km_txt = fmt_int(g['km']) if float(g['km']).is_integer() else fmt_dec(g['km'], 1)
+            meta += f" • {km_txt} km"
+
         if days_left > 0:
             total_dur = max(1, (target_date - start_of_year).days)
             pct = max(0, min(100, ((today - start_of_year).days / total_dur) * 100))
@@ -742,7 +833,7 @@ def generate_goal_countdowns(year, now):
             <div class="goal-top">
                 <div class="goal-left">
                     <span class="goal-icon">{icon}</span>
-                    <div><strong>{esc(g['name'])}</strong><div class="goal-date">{day:02d}-{month:02d}</div></div>
+                    <div><strong>{esc(g['name'])}</strong><div class="goal-date">{meta}</div></div>
                 </div>
                 <div>{status}</div>
             </div>
@@ -1024,6 +1115,8 @@ def generate_logbook(df, yr):
 
 # --- MAIN ---
 def genereer_dashboard():
+    global YEAR_GOALS_KM, GOALS_BY_YEAR
+    YEAR_GOALS_KM, GOALS_BY_YEAR = load_goals(GOALS_SOURCE)
     now = get_now()
     print(f"🚀 Genereren dashboard (datum: {now.strftime('%d-%m-%Y %H:%M')})...")
     try:
