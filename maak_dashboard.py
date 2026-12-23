@@ -102,14 +102,24 @@ NL_MONTHS = ['Jan', 'Feb', 'Mrt', 'Apr', 'Mei', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt
 PLOTLY_FONT = dict(color=COLORS['text_light'], family='Poppins, sans-serif')
 PLOTLY_GRID = 'rgba(255, 180, 220, 0.08)'
 
-_PLOTLY_LOADED = False
+
+def get_plotly_head_tags():
+    """Haalt exact één keer de juiste Plotly CDN-tag op voor in <head>."""
+    dummy = go.Figure().to_html(full_html=False, include_plotlyjs='cdn')
+    config_m = re.search(r'<script[^>]*>window\.PlotlyConfig\s*=.*?</script>', dummy, re.S)
+    cdn_m = re.search(r'<script[^>]*src="https://cdn\.plot\.ly/[^"]+"[^>]*></script>', dummy)
+    if cdn_m:
+        parts = [config_m.group(0)] if config_m else []
+        parts.append(cdn_m.group(0))
+        return "\n".join(parts)
+    # Fallback als de CDN-tag niet kon worden geëxtraheerd
+    from plotly.offline import get_plotlyjs
+    return f"<script>{get_plotlyjs()}</script>"
 
 
 def chart_to_html(fig):
-    global _PLOTLY_LOADED
-    include = 'cdn' if not _PLOTLY_LOADED else False
-    _PLOTLY_LOADED = True
-    return fig.to_html(full_html=False, include_plotlyjs=include, config=PLOT_CONFIG)
+    """Rendert een Plotly-grafiek zonder extra CDN-script (Plotly staat al in <head>)."""
+    return fig.to_html(full_html=False, include_plotlyjs=False, config=PLOT_CONFIG)
 
 
 def get_now():
@@ -264,7 +274,8 @@ def create_ytd_chart(df, focus_year, now):
         color = YEAR_COLORS[i % len(YEAR_COLORS)]
         width = 4 if y == focus_year else 2
         fig.add_trace(go.Scatter(
-            x=df_y['Day'], y=df_y['Cum_Afstand'],
+            x=df_y['Day'].tolist(),
+            y=[None if pd.isna(v) else float(v) for v in df_y['Cum_Afstand']],
             mode='lines', name=str(y),
             line=dict(color=color, width=width),
             opacity=1.0 if y == focus_year else 0.7,
@@ -345,7 +356,7 @@ def create_activity_calendar(df_yr, year):
 
 def create_monthly_charts(df_cur, df_prev, year):
     def get_m(d, cats):
-        return d[d['Categorie'].isin(cats)].groupby(d['Datum'].dt.month)['Afstand_km'].sum().reindex(range(1, 13), fill_value=0)
+        return d[d['Categorie'].isin(cats)].groupby(d['Datum'].dt.month)['Afstand_km'].sum().reindex(range(1, 13), fill_value=0).tolist()
 
     pt = get_m(df_prev, ['Fiets', 'Zwift'])
     cz = get_m(df_cur, ['Zwift'])
@@ -434,7 +445,7 @@ def create_heatmap(df_yr):
         index=range(min_h, max_h + 1), columns=range(7), fill_value=0
     ).fillna(0)
     fig = go.Figure(data=go.Heatmap(
-        z=pivot.values,
+        z=pivot.values.tolist(),
         x=nl_days,
         y=[f"{h:02d}:00" for h in pivot.index],
         colorscale=[
@@ -456,7 +467,7 @@ def create_strength_freq_chart(df_yr):
     df_s = df_yr[df_yr['Categorie'] == 'Krachttraining']
     if df_s.empty:
         return ""
-    counts = df_s.groupby(df_s['Datum'].dt.month).size().reindex(range(1, 13), fill_value=0)
+    counts = df_s.groupby(df_s['Datum'].dt.month).size().reindex(range(1, 13), fill_value=0).tolist()
     fig = go.Figure()
     fig.add_trace(go.Bar(
         x=NL_MONTHS, y=counts, marker_color=COLORS['strength'],
@@ -478,11 +489,13 @@ def create_scatter_plot(df_yr):
         if sub.empty:
             continue
         fig.add_trace(go.Scatter(
-            x=sub['Afstand_km'], y=sub['Gem_Snelheid'], mode='markers', name=lbl,
+            x=sub['Afstand_km'].tolist(), y=sub['Gem_Snelheid'].tolist(), mode='markers', name=lbl,
             marker=dict(color=CAT_COLORS[cat], size=8, opacity=0.9),
-            text=sub['Naam'],
+            text=sub['Naam'].astype(str).tolist(),
             hovertemplate="<b>%{text}</b><br>%{x:.1f} km • %{y:.1f} km/u<extra>" + lbl + "</extra>",
         ))
+    if not fig.data:
+        return ""
     layout = base_layout('Snelheid vs Afstand', height=300, margin=dict(t=50, b=62, l=10, r=10))
     layout.update(
         legend=dict(orientation="h", y=-0.3, x=0.5, xanchor="center"),
@@ -505,6 +518,8 @@ def create_zone_pie(df_yr):
     }
     grouped = df_hr.groupby('Zone')['Beweegtijd_sec'].sum().div(3600).reindex(order).dropna()
     grouped = grouped[grouped > 0]
+    if grouped.empty:
+        return ""
     fig = go.Figure(data=[go.Pie(
         labels=grouped.index.tolist(),
         values=grouped.values.tolist(),
@@ -550,10 +565,10 @@ def create_season_radar(df_yr):
         if stats.loc[s, 'Sessies'] == 0:
             continue
         r_vals = [
-            (stats.loc[s, 'Afstand_km'] / max_dist) * 100,
-            (stats.loc[s, 'Beweegtijd_sec'] / max_tijd) * 100,
-            (stats.loc[s, 'Hoogte'] / max_hoogte) * 100,
-            (stats.loc[s, 'Sessies'] / max_sessies) * 100,
+            float((stats.loc[s, 'Afstand_km'] / max_dist) * 100),
+            float((stats.loc[s, 'Beweegtijd_sec'] / max_tijd) * 100),
+            float((stats.loc[s, 'Hoogte'] / max_hoogte) * 100),
+            float((stats.loc[s, 'Sessies'] / max_sessies) * 100),
         ]
         r_vals.append(r_vals[0])
         real_vals = [
@@ -1009,11 +1024,10 @@ def generate_logbook(df, yr):
 
 # --- MAIN ---
 def genereer_dashboard():
-    global _PLOTLY_LOADED
-    _PLOTLY_LOADED = False
     now = get_now()
     print(f"🚀 Genereren dashboard (datum: {now.strftime('%d-%m-%Y %H:%M')})...")
     try:
+        plotly_head_tags = get_plotly_head_tags()
         df = pd.read_csv('activities.csv')
         nm = {
             'Datum van activiteit': 'Datum',
@@ -1091,6 +1105,9 @@ def genereer_dashboard():
 
             streaks_html = generate_streaks_box(df, now) if yr == default_year else ""
             goals_html = generate_goal_countdowns(yr, now)
+            scatter_html = create_scatter_plot(df_yr)
+            zone_html = create_zone_pie(df_yr)
+            analysis_row1 = f'<div class="chart-grid">{scatter_html}{zone_html}</div>' if (scatter_html or zone_html) else ""
             strength_html = create_strength_freq_chart(df_yr)
             hm_html = create_heatmap(df_yr)
             analysis_row2 = f'<div class="chart-grid">{hm_html}{strength_html}</div>' if (hm_html or strength_html) else ""
@@ -1114,7 +1131,7 @@ def genereer_dashboard():
                 <h3 class="sec-sub">Materiaal {yr}</h3>{generate_yearly_gear(df_yr, df)}
                 <h3 class="sec-sub">Maandelijkse Voortgang</h3>{create_monthly_charts(df_yr, df_prev, yr)}
                 <h3 class="sec-sub">Diepte-analyse</h3>
-                <div class="chart-grid">{create_scatter_plot(df_yr)}{create_zone_pie(df_yr)}</div>
+                {analysis_row1}
                 {analysis_row2}
                 {create_season_radar(df_yr)}
                 <h3 class="sec-sub">Records {yr}</h3>{generate_hall_of_fame(df_yr)}
@@ -1251,9 +1268,10 @@ body {{
   background: var(--surface); backdrop-filter: blur(14px);
   padding: 16px; border-radius: 18px; border: 1px solid var(--border);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  width: 100%; position: relative; overflow: hidden;
+  width: 100%; min-width: 0; position: relative;
   transition: transform 0.18s ease, border-color 0.2s ease;
 }}
+.kpi-card, .sport-card, .hof-card {{ overflow: hidden; }}
 .kpi-card:hover, .sport-card:hover, .hof-card:hover {{ transform: translateY(-2px); border-color: rgba(255, 130, 198, 0.36); }}
 .kpi-card::before {{
   content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
@@ -1263,7 +1281,7 @@ body {{
   content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
   background: var(--card-accent, var(--primary)); opacity: 0.9;
 }}
-.chart-box, .chart-grid {{ max-width: 100%; overflow-x: hidden; }}
+.chart-box, .chart-grid {{ max-width: 100%; }}
 .chart-box.full-width, .panel {{ margin-bottom: 18px; }}
 
 .kpi-top {{ display: flex; justify-content: space-between; align-items: center; }}
@@ -1384,6 +1402,7 @@ body {{
 .col-num {{ text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }}
 @media(max-width: 600px) {{ .hide-sm {{ display: none; }} }}
 </style>
+{plotly_head_tags}
 </head>
 <body>
 <div class="container">
@@ -1412,6 +1431,11 @@ function openTab(e, id) {{
     }}
   }}, 60);
 }}
+window.addEventListener('load', () => {{
+  if (window.Plotly) {{
+    document.querySelectorAll('.tab-content[style*="display:block"] .plotly-graph-div').forEach(plot => Plotly.Plots.resize(plot));
+  }}
+}});
 function applyLogFilter(yr) {{
   const st = logState[yr] || {{ cat: 'ALL', q: '' }};
   document.querySelectorAll('#log-' + yr + ' tbody tr').forEach(tr => {{
